@@ -41,6 +41,28 @@ if (typeof postMessage=="undefined") {
     standalone = true;
 }
 
+// 探索結果は少しずつまとめて送る(1件ずつ送るとコピーと画面更新が重いため)。
+// 最初の結果はすぐ届くよう、前回の送信から一定時間たったら送る。
+const outBuffer = [];
+let lastFlush = 0;
+function post(msg) {
+    outBuffer.push(msg);
+    if (outBuffer.length>=500) {
+        flushPost();
+        return;
+    }
+    const now = Date.now();
+    if (now-lastFlush>=60) {
+        flushPost();
+    }
+}
+function flushPost() {
+    if (outBuffer.length>0) {
+        postMessage({type: "batch", items: outBuffer.splice(0)});
+    }
+    lastFlush = Date.now();
+}
+
 // 手、手順を逆にする。
 function reverse(m) {
     if (typeof m=="string") {
@@ -123,6 +145,49 @@ class Cube {
         }
     }
 
+    // 1つのピースを構成するステッカー番号の組(面の文字は "ULFRBD"[i/9|0])。
+    static CORNER_STICKERS = [
+        [ 0,  9, 38], [ 2, 29, 36], [ 6, 11, 18], [ 8, 20, 27],
+        [15, 44, 51], [17, 24, 45], [26, 33, 47], [35, 42, 53],
+    ];
+    static EDGE_STICKERS = [
+        [ 1, 37], [ 3, 10], [ 5, 28], [ 7, 19],
+        [12, 41], [14, 21], [23, 30], [32, 39],
+        [16, 48], [25, 46], [34, 50], [43, 52],
+    ];
+
+    // move(m0), move(m1) をした後の i 番目のステッカーは、元の状態の R[i] 番目にある。
+    static rotCache = new Map();
+    static rot(m0, m1=" ") {
+        const key = m0+"|"+m1;
+        let R = Cube.rotCache.get(key);
+        if (!R) {
+            R = Cube.composite([Cube.moveTable[m0], Cube.moveTable[m1]]);
+            Cube.rotCache.set(key, R);
+        }
+        return R;
+    }
+    static DR_ROT = {"U/D": " ", "F/B": "x", "R/L": "z"};
+    static EO_ROT = {"F/B": " ", "R/L": "y", "U/D": "x"};
+    static AR_ROT = {
+        "F/BU/D": [" ", " "],
+        "F/BR/L": ["z", " "],
+        "R/LF/B": ["y", "z"],
+        "R/LU/D": ["y", " "],
+        "U/DR/L": ["x", "z"],
+        "U/DF/B": ["x", " "],
+    };
+    static EO_EDGES = [
+        [ 1, 37], [ 5, 28], [ 7, 19], [ 3, 10],
+        [21, 14], [23, 30], [39, 32], [41, 12],
+        [46, 25], [50, 34], [52, 43], [48, 16],
+    ];
+    static DR_CORNERS = [
+        [ 0,  9, 38], [ 2, 36, 29], [ 8, 27, 20], [ 6, 18, 11],
+        [45, 17, 24], [47, 26, 33], [53, 35, 42], [51, 44, 15],
+    ];
+    static DR_EDGES = [1, 5, 7, 3, 21, 23, 39, 41, 46, 50, 52, 48];
+
     constructor() {
         this.C = Array(54);
         for (let i=0; i<54; i++) {
@@ -189,218 +254,150 @@ ${C[15]}${C[16]}${C[17]}${C[24]}${C[25]}${C[26]}${C[33]}${C[34]}${C[35]}${C[42]}
     }
 
     eoBadEdge(axis) {
-        this.move({"F/B": " ", "R/L": "y", "U/D": "x"}[axis]);
-
+        const R = Cube.rot(Cube.EO_ROT[axis]);
+        const C = this.C;
+        const r = C[R[31]], l = C[R[13]], u = C[R[4]], d = C[R[49]];
         let n = 0;
-        for (let e of [
-            [ 1, 37], [ 5, 28], [ 7, 19], [ 3, 10],
-            [21, 14], [23, 30], [39, 32], [41, 12],
-            [46, 25], [50, 34], [52, 43], [48, 16],
-        ]) {
-            if (this.C[e[0]]==this.C[31] || this.C[e[0]]==this.C[13] || this.C[e[1]]==this.C[4] || this.C[e[1]]==this.C[49]) {
+        for (let e of Cube.EO_EDGES) {
+            const a = C[R[e[0]]], b = C[R[e[1]]];
+            if (a==r || a==l || b==u || b==d) {
                 n++;
             }
         }
-
-        this.undo();
-
         return n;
     }
 
     drBadCorner(axis) {
-        this.move({"U/D": " ", "F/B": "x", "R/L": "z"}[axis]);
-
+        const R = Cube.rot(Cube.DR_ROT[axis]);
+        const C = this.C;
+        const u = C[R[4]], d = C[R[49]];
         let n = 0;
         for (let c of [ 0,  2,  8,  6, 45, 47, 53, 51]) {
-            if (this.C[c]!=this.C[4] && this.C[c]!=this.C[49]) {
+            const x = C[R[c]];
+            if (x!=u && x!=d) {
                 n++;
             }
         }
-
-        this.undo();
-
         return n;
     }
 
     drBadEdge(axis) {
-        this.move({"U/D": " ", "F/B": "x", "R/L": "z"}[axis]);
-
+        const R = Cube.rot(Cube.DR_ROT[axis]);
+        const C = this.C;
+        const u = C[R[4]], d = C[R[49]];
         let n = 0;
         for (let e of [ 1,  5,  7,  3, 46, 50, 52, 48]) {
-            if (this.C[e]!=this.C[4] && this.C[e]!=this.C[49]) {
+            const x = C[R[e]];
+            if (x!=u && x!=d) {
                 n++;
             }
         }
         for (let e of [21, 14, 23, 30, 39, 32, 41, 12]) {
-            if (this.C[e]==this.C[4] || this.C[e]==this.C[49]) {
+            const x = C[R[e]];
+            if (x==u || x==d) {
                 n++;
             }
         }
-
-        this.undo();
-
-        return n;
-    }
-
-    // axis のDRについて、bad edgeとbad cornerの位置関係(隣接関係)から作られるペア数を数える。
-    // U/D面のDRを作る場合、bad edgeが取り得る位置は UF, UL, UB, UR, DF, DL, DB, DR の8箇所、
-    // bad cornerが取り得る位置+方向は FUR, RFU, FUL, LFU, BUL, LBU, BUR, RBU,
-    //                               FDR, RFD, FDL, LFD, BDL, LBD, BDR, RBD の16個であり、
-    // ペアとなる組み合わせは次の16通り(normal/inverseどちらにも同じ判定を用いる)。
-    //   UF-RFU, UF-LFU, UL-FUL, UL-BUL, UB-LBU, UB-RBU, UR-FUR, UR-BUR,
-    //   DF-RFD, DF-LFD, DL-FDL, DL-BDL, DB-LBD, DB-RBD, DR-FDR, DR-BDR
-    // F/B、R/L軸については、drBadEdge/drBadCornerと同じ回転(z/x)でU/D軸に正規化してから判定する。
-    drPairCount(axis) {
-        this.move({"U/D": " ", "F/B": "x", "R/L": "z"}[axis]);
-
-        const isBadEdge = e => this.C[e]!=this.C[4] && this.C[e]!=this.C[49];
-        const isBadCornerSticker = c => this.C[c]==this.C[4] || this.C[c]==this.C[49];
-
-        let n = 0;
-        for (let p of [
-            // [bad edge判定に使うステッカーindex, 隣接するbad cornerの方向判定に使うステッカーindex]
-            [ 7, 27], [ 7, 11],   // UF - RFU, UF - LFU
-            [ 3, 18], [ 3, 38],   // UL - FUL, UL - BUL
-            [ 1,  9], [ 1, 29],   // UB - LBU, UB - RBU
-            [ 5, 20], [ 5, 36],   // UR - FUR, UR - BUR
-            [46, 33], [46, 17],   // DF - RFD, DF - LFD
-            [48, 24], [48, 44],   // DL - FDL, DL - BDL
-            [52, 15], [52, 35],   // DB - LBD, DB - RBD
-            [50, 26], [50, 42],   // DR - FDR, DR - BDR
-        ]) {
-            if (isBadEdge(p[0]) && isBadCornerSticker(p[1])) {
-                n++;
-            }
-        }
-
-        this.undo();
-
         return n;
     }
 
     // https://shota-cube.hatenablog.com/entry/2024/06/18/170250
     arBadCorner(eoAxis, drAxis) {
-        const moves = {
-            "F/BU/D": [" ", " "],
-            "F/BR/L": ["z", " "],
-            "R/LF/B": ["y", "z"],
-            "R/LU/D": ["y", " "],
-            "U/DR/L": ["x", "z"],
-            "U/DF/B": ["x", " "],
-        }[eoAxis+drAxis];
-        this.move(moves[0]);
-        this.move(moves[1]);
-
+        const moves = Cube.AR_ROT[eoAxis+drAxis];
+        const R = Cube.rot(moves[0], moves[1]);
+        const C = this.C;
+        const u = C[R[4]], d = C[R[49]];
         let n = 0;
         for (let c of [ 9, 11, 15, 17, 27, 29, 33, 35]) {
-            if (this.C[c]==this.C[4] || this.C[c]==this.C[49]) {
+            const x = C[R[c]];
+            if (x==u || x==d) {
                 n++;
             }
         }
-
-        this.undo();
-        this.undo();
-
         return n;
     }
 
     arBadEdge(eoAxis, drAxis) {
-        const moves = {
-            "F/BU/D": [" ", " "],
-            "F/BR/L": ["z", " "],
-            "R/LF/B": ["y", "z"],
-            "R/LU/D": ["y", " "],
-            "U/DR/L": ["x", "z"],
-            "U/DF/B": ["x", " "],
-        }[eoAxis+drAxis];
-        this.move(moves[0]);
-        this.move(moves[1]);
-
+        const moves = Cube.AR_ROT[eoAxis+drAxis];
+        const R = Cube.rot(moves[0], moves[1]);
+        const C = this.C;
+        const u = C[R[4]], d = C[R[49]];
         let n = 0;
         for (let e of [ 1,  7, 46, 52]) {
-            if (this.C[e]!=this.C[4] && this.C[e]!=this.C[49]) {
+            const x = C[R[e]];
+            if (x!=u && x!=d) {
                 n++;
             }
         }
-
-        this.undo();
-        this.undo();
-
         return n;
     }
 
-    // bad edgeとbad cornerが隣接している(ペアになっている)組み合わせの数を数える。
-    // arBadEdge/arBadCornerと全く同じ判定式・同じ回転・同じチェック対象インデックスを使う
-    // (表示されているAR-XeYcの値と対応関係を一致させるため)。
-    //   corner側はL/R面基準([9,11,15,17,27,29,33,35])、bad判定は == (arBadCornerと同じ)
-    //   edge側はU/D層4箇所([1,7,46,52])、bad判定は != (arBadEdgeと同じ)
-    // 各コーナーステッカーindexが、どのedge(4箇所のうちどれ)と隣接するかは以下の対応:
-    //   9,29  -> edge 1  (UB相当)
-    //   11,27 -> edge 7  (UF相当)
-    //   17,33 -> edge 46 (DF相当)
-    //   15,35 -> edge 52 (DB相当)
-    arPairCount(eoAxis, drAxis) {
-        const moves = {
-            "F/BU/D": [" ", " "],
-            "F/BR/L": ["z", " "],
-            "R/LF/B": ["y", "z"],
-            "R/LU/D": ["y", " "],
-            "U/DR/L": ["x", "z"],
-            "U/DF/B": ["x", " "],
-        }[eoAxis+drAxis];
-        this.move(moves[0]);
-        this.move(moves[1]);
+    // DR面(axis)のbad edgeとbad cornerのペア数を数える。
+    // 回転を使わず、ステッカーの位置(面の文字)と色だけで判定する。状態は変更しない。
+    //   bad edge  : DR面にあるエッジ8個(例: U/DならUF,UL,UB,UR,DF,DL,DB,DR)のうち、
+    //               DR面側のステッカーがDR色でないもの。赤道エッジは対象外。
+    //   bad corner: DR面側のステッカーがDR色でないコーナー。DR色が乗っている面をXとし、
+    //               名前を「X + 残り2面」で表す(例: RFU = UFR位置でR面にDR色)。
+    //   ペア      : bad cornerの「残り2面」と同じ位置のエッジがbadなもの
+    //               (例: UF + RFU, UF + LFU, UL + FUL, ...)。
+    drPairCount(axis) {
+        const dr = {"U/D": "UD", "F/B": "FB", "R/L": "RL"}[axis];
+        const face = i => "ULFRBD"[i/9|0];
 
-        const isBadCorner = c => this.C[c]==this.C[4] || this.C[c]==this.C[49];
-        const isBadEdge = e => this.C[e]!=this.C[4] && this.C[e]!=this.C[49];
-
-        const cornerToEdge = { 9: 1, 29: 1, 11: 7, 27: 7, 17: 46, 33: 46, 15: 52, 35: 52 };
-
-        let n = 0;
-        for (let c of [9, 11, 15, 17, 27, 29, 33, 35]) {
-            if (isBadCorner(c) && isBadEdge(cornerToEdge[c])) {
-                n++;
+        const badEdges = new Set();
+        for (const e of Cube.EDGE_STICKERS) {
+            const onDr = e.find(i => dr.includes(face(i)));
+            if (onDr!==undefined && !dr.includes(this.C[onDr])) {
+                badEdges.add(e.map(face).sort().join(""));
             }
         }
 
-        this.undo();
-        this.undo();
-
+        let n = 0;
+        for (const c of Cube.CORNER_STICKERS) {
+            const onDr = c.find(i => dr.includes(face(i)));
+            if (dr.includes(this.C[onDr])) {
+                continue;
+            }
+            const x = c.find(i => dr.includes(this.C[i]));
+            const edge = c.filter(i => i!=x).map(face).sort().join("");
+            if (badEdges.has(edge)) {
+                n++;
+            }
+        }
         return n;
     }
 
     htrBadCorner(axis) {
-        this.move({"U/D": " ", "F/B": "x", "R/L": "z"}[axis]);
-
+        const R = Cube.rot(Cube.DR_ROT[axis]);
+        const C = this.C;
+        const f = C[R[22]], b = C[R[40]];
         let n = 0;
         for (let c of [18, 20, 24, 26, 36, 38, 42, 44]) {
-            if (this.C[c]!=this.C[22] && this.C[c]!=this.C[40]) {
+            const x = C[R[c]];
+            if (x!=f && x!=b) {
                 n++;
             }
         }
-
-        this.undo();
-
         return n;
     }
 
     htrBadEdge(axis) {
-        this.move({"U/D": " ", "F/B": "x", "R/L": "z"}[axis]);
-
+        const R = Cube.rot(Cube.DR_ROT[axis]);
+        const C = this.C;
+        const f = C[R[22]], b = C[R[40]], l = C[R[13]], r = C[R[31]];
         let n = 0;
         for (let e of [19, 25, 37, 43]) {
-            if (this.C[e]!=this.C[22] && this.C[e]!=this.C[40]) {
+            const x = C[R[e]];
+            if (x!=f && x!=b) {
                 n++;
             }
         }
         for (let e of [10, 16, 28, 34]) {
-            if (this.C[e]!=this.C[13] && this.C[e]!=this.C[31]) {
+            const x = C[R[e]];
+            if (x!=l && x!=r) {
                 n++;
             }
         }
-
-        this.undo();
-
         return n;
     }
 
@@ -737,6 +734,32 @@ ${C[15]}${C[16]}${C[17]}${C[24]}${C[25]}${C[26]}${C[33]}${C[34]}${C[35]}${C[42]}
         return s;
     }
 
+    // extractEO と同じ情報を数値で返す(探索の高速化用)。'x' のエッジがビット1。
+    extractEOKey(axis) {
+        const R = Cube.rot(Cube.EO_ROT[axis]);
+        const C = this.C;
+        const r = C[R[31]], l = C[R[13]], u = C[R[4]], d = C[R[49]];
+        let k = 0;
+        const E = Cube.EO_EDGES;
+        for (let i=0; i<12; i++) {
+            const a = C[R[E[i][0]]], b = C[R[E[i][1]]];
+            if (a==r || a==l || b==u || b==d) {
+                k |= 1<<i;
+            }
+        }
+        return k;
+    }
+
+    static eoKeyFromString(s) {
+        let k = 0;
+        for (let i=0; i<12; i++) {
+            if (s[i]=="x") {
+                k |= 1<<i;
+            }
+        }
+        return k;
+    }
+
     // extractEO の返り値が eo になるような状態にする。
     unextractEO(eo) {
         this.setCenter();
@@ -808,6 +831,49 @@ ${C[15]}${C[16]}${C[17]}${C[24]}${C[25]}${C[26]}${C[33]}${C[34]}${C[35]}${C[42]}
         this.undo();
 
         return s;
+    }
+
+    // extractDR と同じ情報を数値で返す(探索の高速化用)。
+    extractDRKey(eoAxis, drAxis) {
+        const moves = Cube.AR_ROT[eoAxis+drAxis];
+        const R = Cube.rot(moves[0], moves[1]);
+        const C = this.C;
+        const u = C[R[4]], d = C[R[49]];
+        let edges = 0;
+        const E = Cube.DR_EDGES;
+        for (let i=0; i<12; i++) {
+            const x = C[R[E[i]]];
+            if (x==u || x==d) {
+                edges |= 1<<i;
+            }
+        }
+        let corners = 0;
+        const CI = Cube.DR_CORNERS;
+        for (let i=7; i>=0; i--) {
+            let digit = 0;
+            for (let j=0; j<3; j++) {
+                const x = C[R[CI[i][j]]];
+                if (x==u || x==d) {
+                    digit = j;
+                }
+            }
+            corners = corners*3+digit;
+        }
+        return edges*6561+corners;
+    }
+
+    static drKeyFromString(s) {
+        let edges = 0;
+        for (let i=0; i<12; i++) {
+            if (s[i]=="o") {
+                edges |= 1<<i;
+            }
+        }
+        let corners = 0;
+        for (let i=7; i>=0; i--) {
+            corners = corners*3+(+s[12+i]);
+        }
+        return edges*6561+corners;
     }
 
      // extractDR の返り値が finish になるような状態にする。
@@ -1161,10 +1227,6 @@ class EO {
         this.DRmFB = axis=="R/L" || axis=="U/D" ? `${cube.drBadEdge("F/B")}e${cube.drBadCorner("F/B")}c` : "";
         this.DRmRL = axis=="U/D" || axis=="F/B" ? `${cube.drBadEdge("R/L")}e${cube.drBadCorner("R/L")}c` : "";
 
-        this.DRPairUD = this.DRmUD!="" ? cube.drPairCount("U/D") : undefined;
-        this.DRPairFB = this.DRmFB!="" ? cube.drPairCount("F/B") : undefined;
-        this.DRPairRL = this.DRmRL!="" ? cube.drPairCount("R/L") : undefined;
-
         // Bad edge数の変化を記録する。
         // EO軸自体のクォーターターン(例: F/B軸ならFまたはB)だけがbad edge数を変化させ得るため、
         // そのクォーターターンの直後だけをチェックポイントとして記録する
@@ -1199,13 +1261,13 @@ class EO {
         let s = movesString(this);
         s += `${s==""?"":" "}// EO (${this.axis} (`;
         if (this.DRmUD!="") {
-            s += `, DR-${this.DRmUD} (U/D) ${this.DRPairUD}-pair`;
+            s += `, DR-${this.DRmUD} (U/D)`;
         }
         if (this.DRmFB!="") {
-            s += `, DR-${this.DRmFB} (F/B) ${this.DRPairFB}-pair`;
+            s += `, DR-${this.DRmFB} (F/B)`;
         }
         if (this.DRmRL!="") {
-            s += `, DR-${this.DRmRL} (R/L) ${this.DRPairRL}-pair`;
+            s += `, DR-${this.DRmRL} (R/L)`;
         }
         s += `) (${this.moves}/${this.moves})`;
         return s;
@@ -1234,7 +1296,7 @@ const eoTable = new Map();
 {
     const cube = new Cube();
 
-    eoTable.set(cube.extractEO("F/B"), 0);
+    eoTable.set(Cube.eoKeyFromString(cube.extractEO("F/B")), 0);
     let P = [cube.extractEO("F/B")];
 
     for (let d=1; d<=7; d++) {
@@ -1254,8 +1316,9 @@ const eoTable = new Map();
                 cube.move(m);
 
                 const eo2 = cube.extractEO("F/B");
-                if (!eoTable.has(eo2)) {
-                    eoTable.set(eo2, d);
+                const k2 = Cube.eoKeyFromString(eo2);
+                if (!eoTable.has(k2)) {
+                    eoTable.set(k2, d);
                     P2.push(eo2);
                 }
 
@@ -1307,7 +1370,7 @@ function searchEO(scramble, maxDepth, niss, maxNum) {
                     const eo = !rev ?
                         new EO(scramble, axis, normal, reverse(inverse)) :
                         new EO(scramble, axis, reverse(inverse), normal);
-                    postMessage({
+                    post({
                         type: "eo",
                         eo: eo,
                     });
@@ -1319,8 +1382,7 @@ function searchEO(scramble, maxDepth, niss, maxNum) {
 
         let h = 7;
         for (let axis of ["F/B", "R/L", "U/D"]) {
-            const eo = cube.extractEO(axis);
-            h = Math.min(h, eoTable.get(eo))
+            h = Math.min(h, eoTable.get(cube.extractEOKey(axis)))
         }
         if (depth+h>maxDepthN) {
             return;
@@ -1394,7 +1456,7 @@ function searchEO(scramble, maxDepth, niss, maxNum) {
         if (eos.length>=maxNum) {
             break;
         }
-        postMessage({
+        post({
             type: "eo_depth",
             depth: depth,
         });
@@ -1440,40 +1502,36 @@ class RZP {
             this.moves--;
         }
 
+        // normal側の状態: (inverse側の手を逆にして先に回す) -> スクランブル -> normal側の手
+        const sequence = [
+            ...reverse(inverse),
+            ...reverse(eo.inverse),
+            ...scramble,
+            ...eo.normal,
+            ...normal,
+        ];
         const cube = new Cube();
-        for (let m of reverse(inverse)) {
+        for (let m of sequence) {
             cube.move(m);
         }
-        for (let m of reverse(eo.inverse)) {
-            cube.move(m);
-        }
-        for (let m of scramble) {
-            cube.move(m);
-        }
-        for (let m of eo.normal) {
-            cube.move(m);
-        }
-        for (let m of normal) {
-            cube.move(m);
+        // inverse側の状態: 上の手順全体を逆にしたもの(逆スクランブル + 括弧内の手)
+        const cubeInverse = new Cube();
+        for (let m of reverse(sequence)) {
+            cubeInverse.move(m);
         }
 
         this.DRm = `${cube.drBadEdge(axis)}e${cube.drBadCorner(axis)}c`;
-        this.DRPair = cube.drPairCount(axis);
         this.ARmNormal = `${cube.arBadEdge(eo.axis, axis)}e${cube.arBadCorner(eo.axis, axis)}c`;
-        this.ARPairNormal = cube.arPairCount(eo.axis, axis);
-        for (let a of ["U/D", "F/B", "R/L"]) {
-            if (a!=eo.axis && a!=axis) {
-                this.ARmInverse = `${cube.arBadEdge(eo.axis, a)}e${cube.arBadCorner(eo.axis, a)}c`;
-                this.ARPairInverse = cube.arPairCount(eo.axis, a);
-            }
-        }
+        this.ARmInverse = `${cubeInverse.arBadEdge(eo.axis, axis)}e${cubeInverse.arBadCorner(eo.axis, axis)}c`;
+        this.ARPairNormal = cube.drPairCount(axis);
+        this.ARPairInverse = cubeInverse.drPairCount(axis);
     }
 
     toString() {
         let s = movesString(this);
         const infos = [
             this.axis,
-            `DR-${this.DRm} ${this.DRPair}-pair`,
+            `DR-${this.DRm}`,
             `AR-${this.ARmNormal} (normal)`,
             `AR-${this.ARmInverse} (inverse)`,
         ];
@@ -1515,7 +1573,288 @@ class RZP {
     }
 };
 
-function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = []) {
+// DRが6手/7手以内に完成する確率のしきい値データ(スプレッドシート「DRM別 7手以内DR確率の到達ペア数」より)。
+//   pairs[手数][しきい値%][DRM] = しきい値以上になる最小ペア数(null=どのペア数でも届かない)
+//   arm[手数][しきい値%][DRM]   = [最小ペア数, そのペア数で届くARMの一覧] / null=届かない / "n"=ARMデータなし(0e0c)
+const PROB_FILTER_DATA = {"pairs":{"7":{"10":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":0,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":0,"2e5c":0,"2e6c":2,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":0,"4e3c":0,"4e4c":0,"4e5c":0,"4e6c":1,"4e7c":2,"4e8c":3,"6e0c":0,"6e2c":1,"6e3c":1,"6e4c":1,"6e5c":1,"6e6c":1,"6e7c":2,"6e8c":3,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":4,"8e5c":3,"8e6c":3,"8e7c":1,"8e8c":0},"20":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":0,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":0,"2e5c":1,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":0,"4e3c":0,"4e4c":0,"4e5c":1,"4e6c":2,"4e7c":2,"4e8c":3,"6e0c":null,"6e2c":null,"6e3c":1,"6e4c":2,"6e5c":2,"6e6c":2,"6e7c":3,"6e8c":4,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":4,"8e5c":3,"8e6c":3,"8e7c":1,"8e8c":0},"30":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":0,"2e5c":1,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":1,"4e3c":1,"4e4c":0,"4e5c":1,"4e6c":3,"4e7c":3,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":2,"6e4c":2,"6e5c":2,"6e6c":3,"6e7c":4,"6e8c":5,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":4,"8e5c":4,"8e6c":4,"8e7c":2,"8e8c":0},"40":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":0,"2e5c":2,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":1,"4e3c":1,"4e4c":1,"4e5c":2,"4e6c":3,"4e7c":4,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":2,"6e4c":3,"6e5c":3,"6e6c":3,"6e7c":4,"6e8c":5,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":5,"8e6c":5,"8e7c":2,"8e8c":0},"50":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":1,"2e5c":2,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":1,"4e3c":1,"4e4c":1,"4e5c":2,"4e6c":3,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":3,"6e4c":3,"6e5c":3,"6e6c":4,"6e7c":4,"6e8c":5,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":5,"8e6c":6,"8e7c":3,"8e8c":0},"60":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":0,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":1,"4e3c":2,"4e4c":2,"4e5c":3,"4e6c":4,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":3,"6e5c":3,"6e6c":4,"6e7c":5,"6e8c":5,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":5,"8e6c":6,"8e7c":3,"8e8c":4},"70":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":null,"4e3c":2,"4e4c":2,"4e5c":3,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":4,"6e6c":5,"6e7c":5,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":5,"8e6c":null,"8e7c":3,"8e8c":5},"80":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":null,"4e3c":2,"4e4c":2,"4e5c":3,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":4,"6e6c":5,"6e7c":5,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":5,"8e6c":null,"8e7c":4,"8e8c":6},"90":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":0,"2e4c":2,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":null,"4e3c":null,"4e4c":3,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":4,"6e6c":6,"6e7c":null,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":4,"8e8c":8},"100":{"0e0c":0,"0e2c":0,"0e3c":0,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":1,"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":4,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":6,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":5,"8e8c":8}},"6":{"10":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":0,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":0,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":2,"4e3c":1,"4e4c":1,"4e5c":2,"4e6c":3,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":2,"6e4c":3,"6e5c":3,"6e6c":4,"6e7c":4,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":3,"8e8c":2},"20":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":2,"4e3c":2,"4e4c":2,"4e5c":3,"4e6c":4,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":4,"6e6c":5,"6e7c":5,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":4,"8e8c":5},"30":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":0,"2e4c":1,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":null,"4e3c":2,"4e4c":2,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":4,"6e6c":5,"6e7c":null,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":4,"8e8c":6},"40":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":0,"2e4c":2,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":0,"4e2c":null,"4e3c":null,"4e4c":2,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":null,"6e6c":6,"6e7c":null,"6e8c":6,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":4,"8e8c":8},"50":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":1,"2e4c":2,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":3,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":4,"6e5c":null,"6e6c":6,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":4,"8e8c":8},"60":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":1,"2e3c":1,"2e4c":2,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":3,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":6,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":5,"8e8c":8},"70":{"0e0c":0,"0e2c":0,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":null,"2e3c":1,"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":3,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":6,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":5,"8e8c":8},"80":{"0e0c":0,"0e2c":null,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":null,"2e3c":1,"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":4,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":null,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":5,"8e8c":8},"90":{"0e0c":0,"0e2c":null,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":null,"2e3c":null,"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":4,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":null,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":5,"8e8c":8},"100":{"0e0c":0,"0e2c":null,"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":null,"2e0c":0,"2e2c":null,"2e3c":null,"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":null,"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":null,"6e7c":null,"6e8c":null,"8e0c":null,"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":null,"8e6c":null,"8e7c":null,"8e8c":8}}},"arm":{"7":{"10":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c"]],"0e5c":[0,["0e1c","0e2c","0e3c","0e4c"]],"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c","1e0c","1e1c","1e2c","1e3c","1e4c"]],"2e5c":[0,["0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c","1e4c"]],"2e6c":[0,["0e1c"]],"2e7c":[0,["1e2c","1e5c"]],"2e8c":[0,["1e4c"]],"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c","2e0c","2e1c","2e2c"]],"4e3c":[0,["0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c","2e0c","2e1c"]],"4e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c","1e0c","1e1c","1e2c","1e3c","1e4c","2e0c","2e1c","2e2c","2e3c","2e4c"]],"4e5c":[0,["0e2c","0e4c","1e1c","1e2c","1e3c","1e4c","2e1c","2e3c"]],"4e6c":[1,["0e1c","0e2c","1e1c","1e2c","1e3c","1e5c","2e3c","2e4c","2e5c"]],"4e7c":[1,["1e1c","1e2c","2e4c"]],"4e8c":[0,["2e4c"]],"6e0c":[0,["0e0c","1e0c"]],"6e2c":[0,["0e2c","1e2c"]],"6e3c":[0,["1e2c"]],"6e4c":[0,["1e2c"]],"6e5c":[0,["1e2c"]],"6e6c":[0,["1e2c","2e1c","2e3c"]],"6e7c":[0,["1e4c"]],"6e8c":[2,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":[1,["1e2c"]],"8e4c":[2,["1e4c","2e4c","3e3c"]],"8e5c":[2,["1e1c","1e2c","1e3c","2e3c","2e4c","3e3c"]],"8e6c":[1,["3e3c"]],"8e7c":[1,["2e3c","3e3c"]],"8e8c":[0,["2e4c"]]},"20":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c"]],"0e5c":[0,["0e1c","0e4c"]],"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c","1e0c","1e1c","1e2c","1e3c","1e4c"]],"2e5c":[0,["1e0c","1e2c"]],"2e6c":[1,["0e0c"]],"2e7c":[1,["0e1c","1e2c"]],"2e8c":[2,["0e0c","0e2c"]],"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","0e1c","0e2c","1e1c","1e2c","2e1c","2e2c"]],"4e3c":[0,["0e1c","0e3c","1e0c","1e1c","1e2c","1e3c","2e0c"]],"4e4c":[0,["0e0c","0e1c","0e2c","0e3c","1e1c","1e2c","1e3c","1e4c","2e1c","2e2c","2e3c","2e4c"]],"4e5c":[0,["0e2c","1e2c","2e3c"]],"4e6c":[1,["1e1c"]],"4e7c":[1,["1e2c"]],"4e8c":[3,["0e2c","0e3c","1e2c","1e4c"]],"6e0c":[0,["0e0c"]],"6e2c":[0,["0e2c"]],"6e3c":[0,["1e2c"]],"6e4c":[1,["1e1c","1e2c","2e3c","3e3c"]],"6e5c":[1,["0e2c","1e1c","1e2c","1e5c","2e0c","3e3c"]],"6e6c":[1,["1e1c","1e2c","1e3c","1e5c","2e1c","2e4c","2e5c"]],"6e7c":[1,["2e3c"]],"6e8c":[3,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":[1,["1e2c"]],"8e4c":[3,["1e2c"]],"8e5c":[2,["1e2c"]],"8e6c":[2,["1e2c"]],"8e7c":[1,["2e3c","3e3c"]],"8e8c":[0,["2e4c"]]},"30":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c"]],"0e5c":[0,["0e1c","0e4c"]],"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c","1e4c"]],"2e5c":[0,["1e2c"]],"2e6c":[1,["0e0c"]],"2e7c":[1,["1e2c"]],"2e8c":[2,["0e0c","0e2c"]],"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","0e2c","1e2c","2e2c"]],"4e3c":[0,["1e2c","1e3c"]],"4e4c":[0,["0e0c","0e1c","0e2c","1e2c","2e3c","2e4c"]],"4e5c":[0,["1e2c"]],"4e6c":[2,["0e0c","0e1c","1e1c","1e2c","1e3c","2e4c"]],"4e7c":[2,["0e1c","1e2c","2e6c"]],"4e8c":[3,["1e2c","1e4c"]],"6e0c":[0,["0e0c"]],"6e2c":[1,["0e0c"]],"6e3c":[1,["1e0c","1e2c","2e3c"]],"6e4c":[2,["0e0c","0e1c","1e1c","1e2c","1e3c","1e4c","2e0c","2e1c","2e3c","3e3c","3e4c"]],"6e5c":[1,["0e2c","1e1c","1e2c","1e5c"]],"6e6c":[1,["1e2c","2e5c"]],"6e7c":[2,["1e2c"]],"6e8c":[3,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":[2,["1e0c","1e2c"]],"8e4c":[4,["0e0c","1e0c","1e1c","2e0c","2e1c","2e3c","2e4c"]],"8e5c":[3,["1e0c","1e2c","2e0c","2e5c"]],"8e6c":[3,["1e1c","1e2c","2e1c","2e3c","2e4c","2e5c"]],"8e7c":[2,["1e3c","2e1c","2e3c","2e4c","2e6c","3e3c"]],"8e8c":[0,["2e4c"]]},"40":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","1e4c"]],"2e5c":[1,["0e0c","0e1c","1e5c"]],"2e6c":[1,["0e0c"]],"2e7c":null,"2e8c":[2,["0e0c"]],"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","1e2c"]],"4e3c":[0,["1e2c","1e3c"]],"4e4c":[0,["0e0c","0e1c","1e2c","2e3c","2e4c"]],"4e5c":[1,["1e0c","1e2c"]],"4e6c":[2,["0e0c","1e2c"]],"4e7c":[2,["1e2c","2e6c"]],"4e8c":[3,["1e2c"]],"6e0c":[0,["0e0c"]],"6e2c":[1,["0e0c"]],"6e3c":[1,["1e2c","2e3c"]],"6e4c":[2,["0e0c","0e1c","1e2c","2e3c","3e3c","3e4c"]],"6e5c":[2,["0e1c","1e1c","1e2c","3e3c","3e4c"]],"6e6c":[2,["1e2c"]],"6e7c":[3,["1e1c","1e2c"]],"6e8c":[4,["0e4c","1e2c","3e5c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":[2,["1e2c"]],"8e4c":[4,["0e0c","1e0c","1e1c","2e0c","2e1c","2e3c"]],"8e5c":[3,["1e0c","1e2c","2e0c","2e5c"]],"8e6c":[3,["1e1c","1e2c"]],"8e7c":[2,["2e1c","2e6c"]],"8e8c":[0,["2e4c"]]},"50":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e3c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e0c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","1e3c"]],"2e5c":[1,["0e0c","1e5c"]],"2e6c":[1,["0e0c"]],"2e7c":null,"2e8c":[2,["0e0c"]],"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","1e2c"]],"4e3c":[1,["0e0c","0e1c","1e0c","1e1c","1e2c","2e3c"]],"4e4c":[0,["0e0c","0e1c","1e2c","2e3c","2e4c"]],"4e5c":[1,["1e2c"]],"4e6c":[2,["0e0c"]],"4e7c":[2,["1e2c","2e6c"]],"4e8c":[4,["0e0c","2e8c"]],"6e0c":[0,["0e0c"]],"6e2c":[1,["0e0c"]],"6e3c":[2,["1e0c","1e2c","2e1c","2e3c"]],"6e4c":[2,["0e0c","3e4c"]],"6e5c":[2,["1e2c"]],"6e6c":[3,["0e1c","0e2c","1e1c","1e2c","1e5c","2e1c","2e4c"]],"6e7c":[3,["1e2c"]],"6e8c":[4,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":[4,["0e0c","1e0c","1e1c","2e1c","2e3c"]],"8e5c":[3,["1e0c"]],"8e6c":[3,["1e1c"]],"8e7c":[2,["2e1c"]],"8e8c":[0,["2e4c"]]},"60":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e3c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c","0e1c","1e3c"]],"2e5c":[1,["1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["0e0c","1e2c"]],"4e3c":[1,["0e0c","1e0c","1e2c","2e3c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[2,["0e0c","1e2c"]],"4e6c":[3,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","2e6c"]],"4e7c":[4,["0e1c"]],"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[2,["1e0c","1e2c"]],"6e4c":[2,["0e0c"]],"6e5c":[3,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","2e1c","2e3c","3e3c","3e4c","3e5c"]],"6e6c":[3,["1e2c"]],"6e7c":[3,["1e2c"]],"6e8c":[5,["0e2c","1e2c","3e6c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":[4,["0e0c","1e0c","2e1c"]],"8e5c":[4,["0e1c"]],"8e6c":[4,["1e1c","1e2c"]],"8e7c":[3,["1e2c","1e3c","2e1c"]],"8e8c":[0,["2e4c"]]},"70":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e0c","0e1c","0e3c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","0e2c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[1,["1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[1,["0e0c","1e2c"]],"4e3c":[1,["0e0c","1e2c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[2,["0e0c","1e2c"]],"4e6c":[3,["0e0c"]],"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c","1e1c"]],"6e4c":[2,["0e0c"]],"6e5c":[3,["0e0c","0e1c","0e2c","1e2c","3e5c"]],"6e6c":[4,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","3e5c"]],"6e7c":[4,["0e1c","1e2c","3e6c"]],"6e8c":[5,["0e2c","1e2c","3e6c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":[4,["0e0c"]],"8e5c":[4,["0e1c"]],"8e6c":[5,["2e1c"]],"8e7c":[3,["1e2c"]],"8e8c":[0,["2e4c"]]},"80":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":[0,["0e1c","0e3c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[1,["1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[1,["0e0c"]],"4e3c":[2,["0e0c","0e1c","1e1c","1e2c","2e3c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[3,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","1e4c","2e4c","2e5c"]],"4e6c":[3,["0e0c"]],"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[2,["0e0c"]],"6e5c":[4,["0e0c","0e1c","1e1c","1e2c","1e3c","2e2c","2e3c","2e4c","3e4c","3e5c"]],"6e6c":[4,["0e0c","0e1c","3e5c"]],"6e7c":[4,["0e1c","1e2c","3e6c"]],"6e8c":[5,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[4,["0e1c"]],"8e6c":[6,["0e0c","1e1c","3e5c","3e6c"]],"8e7c":[3,["1e2c"]],"8e8c":[0,["2e4c"]]},"90":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","1e1c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[1,["0e0c","0e1c","1e3c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[2,["1e1c"]],"4e3c":[2,["0e0c","1e2c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[3,["0e0c","0e2c","1e2c","2e5c"]],"4e6c":null,"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[3,["0e0c"]],"6e5c":[4,["0e0c","0e1c","1e1c","1e2c","2e2c","2e3c","2e4c"]],"6e6c":[4,["0e0c","0e1c"]],"6e7c":[5,["0e1c","0e2c","2e3c"]],"6e8c":[6,["0e0c","0e2c","1e2c","1e4c","2e4c","2e6c","3e6c","3e8c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["0e0c","1e2c","3e3c","3e4c"]],"8e6c":[6,["0e0c","1e1c","3e5c","3e6c"]],"8e7c":[3,["1e2c"]],"8e8c":[0,["2e4c"]]},"100":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":[0,["0e0c","0e1c","0e2c","0e3c"]],"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c"]],"2e3c":[0,["0e0c","0e3c","1e0c","1e2c","1e3c"]],"2e4c":[2,["0e0c","0e2c","1e2c","1e3c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[2,["1e1c"]],"4e3c":null,"4e4c":[0,["0e0c","2e4c"]],"4e5c":[3,["0e0c"]],"4e6c":null,"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[4,["0e0c","1e1c","2e2c","2e3c"]],"6e5c":[4,["0e0c"]],"6e6c":[4,["0e0c"]],"6e7c":null,"6e8c":[6,["0e0c","0e2c","1e2c","1e4c","2e4c","2e6c","3e6c","3e8c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["0e0c","1e2c","3e3c","3e4c"]],"8e6c":[6,["0e0c","1e1c","3e5c","3e6c"]],"8e7c":[3,["1e2c"]],"8e8c":[0,["2e4c"]]}},"6":{"10":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":null,"0e4c":[0,["0e0c","0e1c","0e2c","0e3c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c","0e1c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[1,["1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[0,["1e2c"]],"4e3c":[1,["0e0c","1e0c","1e2c","2e3c"]],"4e4c":[0,["0e0c","1e2c","2e4c"]],"4e5c":[1,["1e2c"]],"4e6c":[3,["0e0c","0e1c","0e2c","1e1c","1e2c","1e3c","1e5c","2e4c","2e6c"]],"4e7c":[2,["1e2c"]],"4e8c":[4,["0e0c","1e4c","2e8c"]],"6e0c":null,"6e2c":null,"6e3c":[1,["1e2c"]],"6e4c":[2,["0e0c"]],"6e5c":[1,["0e2c"]],"6e6c":[2,["1e2c"]],"6e7c":[3,["1e2c"]],"6e8c":[5,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":[4,["0e0c","1e0c","1e1c","2e1c"]],"8e5c":[4,["0e1c","1e1c"]],"8e6c":[3,["1e2c"]],"8e7c":[3,["1e2c"]],"8e8c":[2,["2e4c"]]},"20":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":null,"0e4c":[0,["0e0c","0e4c"]],"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c","2e0c"]],"4e2c":[1,["0e0c"]],"4e3c":[1,["0e0c","2e3c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[2,["0e0c","1e2c"]],"4e6c":[3,["0e0c","1e1c","1e2c"]],"4e7c":[3,["1e2c"]],"4e8c":[4,["0e0c","2e8c"]],"6e0c":null,"6e2c":null,"6e3c":[2,["1e0c","1e2c"]],"6e4c":[2,["0e0c"]],"6e5c":[3,["0e0c","0e2c","1e2c","3e3c"]],"6e6c":[4,["0e0c","0e1c","1e2c","3e5c"]],"6e7c":[4,["0e1c","1e2c","3e6c"]],"6e8c":[5,["1e2c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":[4,["0e0c"]],"8e5c":[5,["1e2c","3e4c"]],"8e6c":[4,["1e1c"]],"8e7c":[3,["1e2c"]],"8e8c":[2,["2e4c"]]},"30":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[0,["0e0c"]],"2e3c":[0,["0e0c","0e1c","0e2c","0e3c","1e0c","1e1c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[2,["0e0c","1e1c"]],"4e3c":[2,["0e0c","0e1c","1e1c","1e2c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[3,["0e0c","0e1c","0e2c","1e1c","1e2c"]],"4e6c":[3,["0e0c"]],"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[2,["0e0c"]],"6e5c":[4,["0e0c","0e1c","1e1c","1e2c","2e3c","2e4c","3e5c"]],"6e6c":[4,["0e0c"]],"6e7c":[4,["0e1c","1e2c"]],"6e8c":[6,["0e0c","0e2c","1e2c","1e4c","2e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":[5,["2e1c","2e5c"]],"8e7c":[4,["1e2c"]],"8e8c":[2,["2e4c"]]},"40":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[1,["0e0c","0e1c","1e1c","1e2c"]],"2e3c":[0,["0e0c","0e1c","0e3c","1e0c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[2,["1e1c"]],"4e3c":[2,["0e0c","1e2c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":[3,["0e0c"]],"4e6c":[4,["0e1c"]],"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[2,["0e0c"]],"6e5c":[4,["0e0c","0e1c","1e1c","1e2c","2e4c"]],"6e6c":[5,["0e0c","0e1c","1e1c","1e3c","3e5c","3e6c"]],"6e7c":null,"6e8c":[6,["0e0c","0e2c","1e2c","1e4c","2e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[4,["1e2c"]],"8e8c":[5,["1e3c","3e4c","3e5c","3e6c"]]},"50":{"0e0c":"n","0e2c":[0,["0e0c","0e1c","0e2c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[1,["0e0c","0e1c","1e1c"]],"2e3c":[0,["0e0c","0e3c","1e2c","1e3c"]],"2e4c":[0,["0e0c"]],"2e5c":[2,["0e0c","0e3c","1e2c","1e5c"]],"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c","1e0c"]],"4e2c":[2,["1e1c"]],"4e3c":[2,["0e0c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":[3,["0e0c"]],"6e4c":[2,["0e0c"]],"6e5c":[4,["0e0c"]],"6e6c":[5,["0e0c","0e1c","1e1c","3e5c"]],"6e7c":null,"6e8c":[6,["0e0c","0e2c","1e2c","1e4c","2e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[4,["1e2c"]],"8e8c":[5,["1e3c","3e4c","3e6c"]]},"60":{"0e0c":"n","0e2c":[0,["0e1c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[1,["0e0c","0e1c"]],"2e3c":[0,["0e0c","1e2c","1e3c"]],"2e4c":[1,["0e0c"]],"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":[0,["0e0c"]],"4e2c":null,"4e3c":[2,["0e0c"]],"4e4c":[0,["0e0c","2e4c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":[4,["0e0c"]],"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":[3,["0e0c"]],"6e5c":[4,["0e0c"]],"6e6c":[5,["0e0c","0e1c","1e1c"]],"6e7c":null,"6e8c":[6,["0e0c","1e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[4,["1e2c"]],"8e8c":[5,["3e6c"]]},"70":{"0e0c":"n","0e2c":[0,["0e1c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":[1,["0e0c","0e1c"]],"2e3c":[0,["0e0c","1e3c"]],"2e4c":[2,["0e0c"]],"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":[0,["2e4c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":[4,["0e0c","2e3c"]],"6e5c":[4,["0e0c"]],"6e6c":[5,["0e1c"]],"6e7c":null,"6e8c":[6,["0e0c","1e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[5,["1e1c","1e2c","1e4c","3e3c","3e4c"]],"8e8c":[6,["1e4c","3e4c"]]},"80":{"0e0c":"n","0e2c":[0,["0e1c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":null,"2e3c":[0,["0e0c","1e3c"]],"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":[0,["2e4c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":[6,["2e4c","3e6c"]],"6e7c":null,"6e8c":[6,["0e0c","1e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[5,["1e2c","3e3c","3e4c"]],"8e8c":[8,["0e0c","2e4c","4e8c"]]},"90":{"0e0c":"n","0e2c":[0,["0e1c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":null,"2e3c":[0,["0e0c","1e3c"]],"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":[3,["1e3c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":[6,["2e4c","3e6c"]],"6e7c":null,"6e8c":[6,["0e0c","1e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[5,["1e2c"]],"8e8c":[8,["0e0c","2e4c","4e8c"]]},"100":{"0e0c":"n","0e2c":[0,["0e1c"]],"0e3c":null,"0e4c":null,"0e5c":null,"0e6c":null,"0e7c":null,"0e8c":[0,["0e0c","0e8c"]],"2e0c":[0,["0e0c","1e0c"]],"2e2c":null,"2e3c":[0,["0e0c","1e3c"]],"2e4c":null,"2e5c":null,"2e6c":null,"2e7c":null,"2e8c":null,"4e0c":null,"4e2c":null,"4e3c":null,"4e4c":[4,["0e0c","1e2c"]],"4e5c":null,"4e6c":null,"4e7c":null,"4e8c":null,"6e0c":null,"6e2c":null,"6e3c":null,"6e4c":null,"6e5c":null,"6e6c":[6,["2e4c","3e6c"]],"6e7c":null,"6e8c":[6,["0e0c","1e4c"]],"8e0c":[0,["0e0c"]],"8e2c":null,"8e3c":null,"8e4c":null,"8e5c":[5,["1e2c"]],"8e6c":null,"8e7c":[6,["0e1c","1e1c","1e2c","1e3c","2e2c","2e3c","2e5c","3e4c","3e6c"]],"8e8c":[8,["0e0c","2e4c","4e8c"]]}}}};
+
+// probFilter = {mode: "pair"|"arm", moves: "6"|"7", threshold: "10".."100"}
+// normal/inverse のどちらかが条件を満たせば通す。満たした側を rzp.probFilterSides に記録する。
+//   ペア数    : ペア数 >= 最小ペア数
+//   ペア数+ARM: ペア数 >= 最小ペア数 かつ ARM が一覧に含まれる
+// 5手で完成する確率(実測値)。DRM, ARM, ペア数 → %。
+const PAIR_ARM_RAW_DATA = {
+    5: [
+    [4,4,0,0,0,44.4],[4,4,0,1,0,0.0],[4,4,0,2,0,0.0],[4,4,0,3,0,0.0],[4,4,0,4,0,0.0],[4,4,1,0,0,0.0],[4,4,1,1,0,0.0],[4,4,1,2,0,1.0],
+    [4,4,1,3,0,0.0],[4,4,1,4,0,0.0],[4,4,2,0,0,0.0],[4,4,2,1,0,0.0],[4,4,2,2,0,0.0],[4,4,2,3,0,0.0],[4,4,2,4,0,27.8],[4,4,0,0,1,0.0],
+    [4,4,0,1,1,1.1],[4,4,0,2,1,1.1],[4,4,0,3,1,0.0],[4,4,1,0,1,0.0],[4,4,1,1,1,0.0],[4,4,1,2,1,5.8],[4,4,1,3,1,0.2],[4,4,1,4,1,0.0],
+    [4,4,2,1,1,0.0],[4,4,2,2,1,0.0],[4,4,2,3,1,1.1],[4,4,2,4,1,0.0],[4,4,0,0,2,17.9],[4,4,0,1,2,7.2],[4,4,0,2,2,4.7],[4,4,1,0,2,2.8],
+    [4,4,1,1,2,9.1],[4,4,1,2,2,23.2],[4,4,1,3,2,8.3],[4,4,1,4,2,2.8],[4,4,2,2,2,2.8],[4,4,2,3,2,6.7],[4,4,2,4,2,14.2],[4,4,0,0,3,16.7],
+    [4,4,0,1,3,38.9],[4,4,1,1,3,36.1],[4,4,1,2,3,38.1],[4,4,1,3,3,41.7],[4,4,2,3,3,41.7],[4,4,2,4,3,0.0],[4,4,0,0,4,88.9],[4,4,1,2,4,66.7],
+    [4,4,2,4,4,83.3],[2,3,0,0,0,25.0],[2,3,0,1,0,4.2],[2,3,0,2,0,2.8],[2,3,0,3,0,12.5],[2,3,1,0,0,6.2],[2,3,1,1,0,2.8],[2,3,1,2,0,20.8],
+    [2,3,1,3,0,25.0],[2,3,0,0,1,91.7],[2,3,0,1,1,16.7],[2,3,0,2,1,37.5],[2,3,1,1,1,37.5],[2,3,1,2,1,41.7],[2,3,1,3,1,66.7],[8,7,0,6,1,0.0],
+    [8,7,1,4,1,0.0],[8,7,1,5,1,0.0],[8,7,1,6,1,0.0],[8,7,2,2,1,0.0],[8,7,2,3,1,0.0],[8,7,2,4,1,0.0],[8,7,2,5,1,0.0],[8,7,3,1,1,0.0],
+    [8,7,3,2,1,0.0],[8,7,3,3,1,0.0],[8,7,4,1,1,0.0],[8,7,0,5,2,0.0],[8,7,1,3,2,0.0],[8,7,1,4,2,0.0],[8,7,1,5,2,0.0],[8,7,1,6,2,0.0],
+    [8,7,2,1,2,0.0],[8,7,2,2,2,0.0],[8,7,2,3,2,0.0],[8,7,2,4,2,0.0],[8,7,2,5,2,0.0],[8,7,2,6,2,0.0],[8,7,3,1,2,0.0],[8,7,3,2,2,0.0],
+    [8,7,3,3,2,0.0],[8,7,3,4,2,0.0],[8,7,4,2,2,0.0],[8,7,0,4,3,0.0],[8,7,1,2,3,0.0],[8,7,1,3,3,0.0],[8,7,1,4,3,0.0],[8,7,1,5,3,0.0],
+    [8,7,1,6,3,0.0],[8,7,2,1,3,0.0],[8,7,2,2,3,0.0],[8,7,2,3,3,0.0],[8,7,2,4,3,0.0],[8,7,2,5,3,0.0],[8,7,2,6,3,0.0],[8,7,3,1,3,0.0],
+    [8,7,3,2,3,0.0],[8,7,3,3,3,0.0],[8,7,3,4,3,0.0],[8,7,3,5,3,0.0],[8,7,4,3,3,0.0],[8,7,0,3,4,0.0],[8,7,1,1,4,0.0],[8,7,1,2,4,11.9],
+    [8,7,1,3,4,0.0],[8,7,1,4,4,0.0],[8,7,1,5,4,0.0],[8,7,2,1,4,0.0],[8,7,2,2,4,0.0],[8,7,2,3,4,0.0],[8,7,2,4,4,0.0],[8,7,2,5,4,0.0],
+    [8,7,2,6,4,0.0],[8,7,3,2,4,0.0],[8,7,3,3,4,0.0],[8,7,3,4,4,0.0],[8,7,3,5,4,0.0],[8,7,3,6,4,0.0],[8,7,4,4,4,0.0],[8,7,0,2,5,0.0],
+    [8,7,1,1,5,16.7],[8,7,1,2,5,56.7],[8,7,1,3,5,22.9],[8,7,1,4,5,30.8],[8,7,2,1,5,22.2],[8,7,2,2,5,0.0],[8,7,2,3,5,7.6],[8,7,2,4,5,6.1],
+    [8,7,2,5,5,0.0],[8,7,2,6,5,22.2],[8,7,3,3,5,30.8],[8,7,3,4,5,22.9],[8,7,3,5,5,0.0],[8,7,3,6,5,8.3],[8,7,4,5,5,0.0],[8,7,0,1,6,66.7],
+    [8,7,1,1,6,50.0],[8,7,1,2,6,100.0],[8,7,1,3,6,75.0],[8,7,2,2,6,0.0],[8,7,2,3,6,37.5],[8,7,2,4,6,25.0],[8,7,2,5,6,0.0],[8,7,3,4,6,75.0],
+    [8,7,3,5,6,50.0],[8,7,3,6,6,50.0],[8,7,4,6,6,0.0],[2,4,0,0,0,5.6],[2,4,0,1,0,0.0],[2,4,0,2,0,0.0],[2,4,0,3,0,0.0],[2,4,0,4,0,0.0],
+    [2,4,1,0,0,0.0],[2,4,1,1,0,0.0],[2,4,1,2,0,0.0],[2,4,1,3,0,0.0],[2,4,1,4,0,0.0],[2,4,0,0,1,22.2],[2,4,0,1,1,8.3],[2,4,0,2,1,1.7],
+    [2,4,0,3,1,0.0],[2,4,1,1,1,4.2],[2,4,1,2,1,5.0],[2,4,1,3,1,4.2],[2,4,1,4,1,0.0],[2,4,0,0,2,38.9],[2,4,0,1,2,25.0],[2,4,0,2,2,11.1],
+    [2,4,1,2,2,11.1],[2,4,1,3,2,25.0],[2,4,1,4,2,22.2],[4,5,0,2,0,0.0],[4,5,0,3,0,0.0],[4,5,0,4,0,0.0],[4,5,0,5,0,0.0],[4,5,1,1,0,0.0],
+    [4,5,1,2,0,0.0],[4,5,1,3,0,0.0],[4,5,1,4,0,0.0],[4,5,2,0,0,0.0],[4,5,2,1,0,0.0],[4,5,2,2,0,0.0],[4,5,2,3,0,0.0],[4,5,0,1,1,0.0],
+    [4,5,0,2,1,0.6],[4,5,0,3,1,0.0],[4,5,0,4,1,0.0],[4,5,1,0,1,0.0],[4,5,1,1,1,0.2],[4,5,1,2,1,1.9],[4,5,1,3,1,0.0],[4,5,1,4,1,0.2],
+    [4,5,1,5,1,0.0],[4,5,2,1,1,0.0],[4,5,2,2,1,0.0],[4,5,2,3,1,0.6],[4,5,2,4,1,0.0],[4,5,0,0,2,0.0],[4,5,0,1,2,0.0],[4,5,0,2,2,1.2],
+    [4,5,0,3,2,0.0],[4,5,1,0,2,0.0],[4,5,1,1,2,0.6],[4,5,1,2,2,3.5],[4,5,1,3,2,0.6],[4,5,1,4,2,0.6],[4,5,1,5,2,0.0],[4,5,2,2,2,0.0],
+    [4,5,2,3,2,1.2],[4,5,2,4,2,0.0],[4,5,2,5,2,0.0],[4,5,0,0,3,11.1],[4,5,0,1,3,5.6],[4,5,0,2,3,0.0],[4,5,1,1,3,9.3],[4,5,1,2,3,8.7],
+    [4,5,1,3,3,2.4],[4,5,1,4,3,5.6],[4,5,2,3,3,0.0],[4,5,2,4,3,1.9],[4,5,2,5,3,0.0],[6,5,0,3,0,0.0],[6,5,0,4,0,0.0],[6,5,0,5,0,0.0],
+    [6,5,1,2,0,0.0],[6,5,1,3,0,0.0],[6,5,1,4,0,0.0],[6,5,2,1,0,0.0],[6,5,2,2,0,0.0],[6,5,2,3,0,0.0],[6,5,3,0,0,0.0],[6,5,3,1,0,0.0],
+    [6,5,3,2,0,0.0],[6,5,0,2,1,0.0],[6,5,0,3,1,0.0],[6,5,0,4,1,0.0],[6,5,1,1,1,0.0],[6,5,1,2,1,0.2],[6,5,1,3,1,0.0],[6,5,1,4,1,0.0],
+    [6,5,1,5,1,0.0],[6,5,2,0,1,0.0],[6,5,2,1,1,0.0],[6,5,2,2,1,0.0],[6,5,2,3,1,0.0],[6,5,2,4,1,0.0],[6,5,3,1,1,0.0],[6,5,3,2,1,0.0],
+    [6,5,3,3,1,0.0],[6,5,0,1,2,0.0],[6,5,0,2,2,1.0],[6,5,0,3,2,0.0],[6,5,1,0,2,0.0],[6,5,1,1,2,0.4],[6,5,1,2,2,2.0],[6,5,1,3,2,0.1],
+    [6,5,1,4,2,0.0],[6,5,1,5,2,0.0],[6,5,2,0,2,0.0],[6,5,2,1,2,0.0],[6,5,2,2,2,0.0],[6,5,2,3,2,0.0],[6,5,2,4,2,0.4],[6,5,2,5,2,0.0],
+    [6,5,3,2,2,0.0],[6,5,3,3,2,1.0],[6,5,3,4,2,0.0],[6,5,0,0,3,0.0],[6,5,0,1,3,0.0],[6,5,0,2,3,0.0],[6,5,1,0,3,0.0],[6,5,1,1,3,1.7],
+    [6,5,1,2,3,3.2],[6,5,1,3,3,0.6],[6,5,1,4,3,0.0],[6,5,2,1,3,0.0],[6,5,2,2,3,4.3],[6,5,2,3,3,0.6],[6,5,2,4,3,0.6],[6,5,2,5,3,0.0],
+    [6,5,3,3,3,3.2],[6,5,3,4,3,0.8],[6,5,3,5,3,0.0],[6,5,0,0,4,16.7],[6,5,0,1,4,5.6],[6,5,1,1,4,11.1],[6,5,1,2,4,14.3],[6,5,1,3,4,0.0],
+    [6,5,2,2,4,0.0],[6,5,2,3,4,1.2],[6,5,2,4,4,8.3],[6,5,3,4,4,2.8],[6,5,3,5,4,0.0],[6,4,0,2,0,0.0],[6,4,0,3,0,0.0],[6,4,0,4,0,0.0],
+    [6,4,1,0,0,0.0],[6,4,1,1,0,0.0],[6,4,1,2,0,0.0],[6,4,1,3,0,0.0],[6,4,1,4,0,0.0],[6,4,2,0,0,0.0],[6,4,2,1,0,0.0],[6,4,2,2,0,0.0],
+    [6,4,2,3,0,0.0],[6,4,2,4,0,0.0],[6,4,3,0,0,0.0],[6,4,3,1,0,0.0],[6,4,3,2,0,0.0],[6,4,0,1,1,0.0],[6,4,0,2,1,0.0],[6,4,0,3,1,0.0],
+    [6,4,1,0,1,0.0],[6,4,1,1,1,0.0],[6,4,1,2,1,0.0],[6,4,1,3,1,0.0],[6,4,1,4,1,0.0],[6,4,2,0,1,0.0],[6,4,2,1,1,0.0],[6,4,2,2,1,0.0],
+    [6,4,2,3,1,0.0],[6,4,2,4,1,0.0],[6,4,3,1,1,0.0],[6,4,3,2,1,0.0],[6,4,3,3,1,0.0],[6,4,0,0,2,5.6],[6,4,0,1,2,0.0],[6,4,0,2,2,0.0],
+    [6,4,1,0,2,0.0],[6,4,1,1,2,0.8],[6,4,1,2,2,0.9],[6,4,1,3,2,0.0],[6,4,1,4,2,0.0],[6,4,2,0,2,0.0],[6,4,2,1,2,0.0],[6,4,2,2,2,0.0],
+    [6,4,2,3,2,0.8],[6,4,2,4,2,0.0],[6,4,3,2,2,0.0],[6,4,3,3,2,0.0],[6,4,3,4,2,0.0],[6,4,0,0,3,22.2],[6,4,0,1,3,0.0],[6,4,1,0,3,0.0],
+    [6,4,1,1,3,2.1],[6,4,1,2,3,3.0],[6,4,1,3,3,0.0],[6,4,2,1,3,0.0],[6,4,2,2,3,0.9],[6,4,2,3,3,3.1],[6,4,2,4,3,0.0],[6,4,3,3,3,0.0],
+    [6,4,3,4,3,0.0],[6,4,0,0,4,38.9],[6,4,1,0,4,0.0],[6,4,1,1,4,25.0],[6,4,1,2,4,7.7],[6,4,2,2,4,7.7],[6,4,2,3,4,25.0],[6,4,2,4,4,0.0],
+    [6,4,3,4,4,33.3],[6,6,0,4,0,0.0],[6,6,0,5,0,0.0],[6,6,0,6,0,0.0],[6,6,1,2,0,0.0],[6,6,1,3,0,0.0],[6,6,1,4,0,0.0],[6,6,1,5,0,0.0],
+    [6,6,1,6,0,0.0],[6,6,2,0,0,0.0],[6,6,2,1,0,0.0],[6,6,2,2,0,0.0],[6,6,2,3,0,0.0],[6,6,2,4,0,0.0],[6,6,3,0,0,0.0],[6,6,3,1,0,0.0],
+    [6,6,3,2,0,0.0],[6,6,0,3,1,0.0],[6,6,0,4,1,0.0],[6,6,0,5,1,0.0],[6,6,1,1,1,0.0],[6,6,1,2,1,2.1],[6,6,1,3,1,0.0],[6,6,1,4,1,0.0],
+    [6,6,1,5,1,0.0],[6,6,1,6,1,0.0],[6,6,2,0,1,0.0],[6,6,2,1,1,0.0],[6,6,2,2,1,0.0],[6,6,2,3,1,0.0],[6,6,2,4,1,0.4],[6,6,2,5,1,0.0],
+    [6,6,3,1,1,0.0],[6,6,3,2,1,0.0],[6,6,3,3,1,0.0],[6,6,0,2,2,0.0],[6,6,0,3,2,0.0],[6,6,0,4,2,0.0],[6,6,1,0,2,0.0],[6,6,1,1,2,0.0],
+    [6,6,1,2,2,1.4],[6,6,1,3,2,0.0],[6,6,1,4,2,0.0],[6,6,1,5,2,0.0],[6,6,1,6,2,0.0],[6,6,2,0,2,0.0],[6,6,2,1,2,0.0],[6,6,2,2,2,0.0],
+    [6,6,2,3,2,0.2],[6,6,2,4,2,0.3],[6,6,2,5,2,0.0],[6,6,2,6,2,0.0],[6,6,3,2,2,0.0],[6,6,3,3,2,0.0],[6,6,3,4,2,0.0],[6,6,0,1,3,0.0],
+    [6,6,0,2,3,0.0],[6,6,0,3,3,0.0],[6,6,1,0,3,0.0],[6,6,1,1,3,1.7],[6,6,1,2,3,3.6],[6,6,1,3,3,1.7],[6,6,1,4,3,0.0],[6,6,1,5,3,1.9],
+    [6,6,2,1,3,1.9],[6,6,2,2,3,0.0],[6,6,2,3,3,0.9],[6,6,2,4,3,0.8],[6,6,2,5,3,0.8],[6,6,2,6,3,0.0],[6,6,3,3,3,0.0],[6,6,3,4,3,0.0],
+    [6,6,3,5,3,0.0],[6,6,0,0,4,0.0],[6,6,0,1,4,0.0],[6,6,0,2,4,0.0],[6,6,1,0,4,0.0],[6,6,1,1,4,0.0],[6,6,1,2,4,2.7],[6,6,1,3,4,0.6],
+    [6,6,1,4,4,0.0],[6,6,2,2,4,0.0],[6,6,2,3,4,0.0],[6,6,2,4,4,1.8],[6,6,2,5,4,0.0],[6,6,2,6,4,0.0],[6,6,3,4,4,0.0],[6,6,3,5,4,0.0],
+    [6,6,3,6,4,0.0],[6,6,0,0,5,16.7],[6,6,0,1,5,16.7],[6,6,1,1,5,16.7],[6,6,1,2,5,2.3],[6,6,1,3,5,0.0],[6,6,2,3,5,0.0],[6,6,2,4,5,9.1],
+    [6,6,2,5,5,0.0],[6,6,3,5,5,16.7],[6,6,3,6,5,8.3],[6,6,0,0,6,0.0],[6,6,1,2,6,0.0],[6,6,2,4,6,0.0],[6,6,3,6,6,50.0],[4,3,0,1,0,0.0],
+    [4,3,0,2,0,0.0],[4,3,0,3,0,0.0],[4,3,1,0,0,0.0],[4,3,1,1,0,0.0],[4,3,1,2,0,0.5],[4,3,1,3,0,0.0],[4,3,2,0,0,0.0],[4,3,2,1,0,0.0],
+    [4,3,2,2,0,0.0],[4,3,0,0,1,0.0],[4,3,0,1,1,1.4],[4,3,0,2,1,0.0],[4,3,1,0,1,0.0],[4,3,1,1,1,0.7],[4,3,1,2,1,2.4],[4,3,1,3,1,0.0],
+    [4,3,2,1,1,0.0],[4,3,2,2,1,0.0],[4,3,2,3,1,0.0],[4,3,0,0,2,11.1],[4,3,0,1,2,0.0],[4,3,1,1,2,2.8],[4,3,1,2,2,9.7],[4,3,2,2,2,0.0],
+    [4,3,2,3,2,0.0],[2,2,0,0,0,0.0],[2,2,0,1,0,0.0],[2,2,0,2,0,0.0],[2,2,1,0,0,0.0],[2,2,1,1,0,0.0],[2,2,1,2,0,0.0],[2,2,0,0,1,16.7],
+    [2,2,0,1,1,16.7],[2,2,1,1,1,16.7],[2,2,1,2,1,0.0],[2,2,0,0,2,0.0],[2,2,1,2,2,0.0],[4,2,0,0,0,0.0],[4,2,0,1,0,0.0],[4,2,0,2,0,0.0],
+    [4,2,1,0,0,0.0],[4,2,1,1,0,0.0],[4,2,1,2,0,0.0],[4,2,2,0,0,0.0],[4,2,2,1,0,0.0],[4,2,2,2,0,0.0],[4,2,0,0,1,5.6],[4,2,0,1,1,0.0],
+    [4,2,1,0,1,0.0],[4,2,1,1,1,0.0],[4,2,1,2,1,0.0],[4,2,2,1,1,0.0],[4,2,2,2,1,0.0],[4,2,0,0,2,11.1],[4,2,1,0,2,0.0],[4,2,1,1,2,11.1],
+    [4,2,1,2,2,0.0],[4,2,2,2,2,0.0],[4,6,0,2,0,0.0],[4,6,0,3,0,0.0],[4,6,0,4,0,0.0],[4,6,0,5,0,0.0],[4,6,0,6,0,0.0],[4,6,1,0,0,0.0],
+    [4,6,1,1,0,0.0],[4,6,1,2,0,0.0],[4,6,1,3,0,0.0],[4,6,1,4,0,0.0],[4,6,1,5,0,0.0],[4,6,1,6,0,0.0],[4,6,2,0,0,0.0],[4,6,2,1,0,0.0],
+    [4,6,2,2,0,0.0],[4,6,2,3,0,0.0],[4,6,2,4,0,0.0],[4,6,0,1,1,0.0],[4,6,0,2,1,0.0],[4,6,0,3,1,0.0],[4,6,0,4,1,0.0],[4,6,0,5,1,0.0],
+    [4,6,1,0,1,0.0],[4,6,1,1,1,0.0],[4,6,1,2,1,0.0],[4,6,1,3,1,0.0],[4,6,1,4,1,0.0],[4,6,1,5,1,0.0],[4,6,1,6,1,0.0],[4,6,2,1,1,0.0],
+    [4,6,2,2,1,0.0],[4,6,2,3,1,0.3],[4,6,2,4,1,0.7],[4,6,2,5,1,0.0],[4,6,0,0,2,0.0],[4,6,0,1,2,0.0],[4,6,0,2,2,0.0],[4,6,0,3,2,0.0],
+    [4,6,0,4,2,0.0],[4,6,1,0,2,0.0],[4,6,1,1,2,0.0],[4,6,1,2,2,0.3],[4,6,1,3,2,0.4],[4,6,1,4,2,0.0],[4,6,1,5,2,0.0],[4,6,1,6,2,0.0],
+    [4,6,2,2,2,0.0],[4,6,2,3,2,0.0],[4,6,2,4,2,0.5],[4,6,2,5,2,0.0],[4,6,2,6,2,0.0],[4,6,0,0,3,5.6],[4,6,0,1,3,0.0],[4,6,0,2,3,1.4],
+    [4,6,0,3,3,0.0],[4,6,1,1,3,3.7],[4,6,1,2,3,3.5],[4,6,1,3,3,0.4],[4,6,1,4,3,0.0],[4,6,1,5,3,3.7],[4,6,2,3,3,0.0],[4,6,2,4,3,3.5],
+    [4,6,2,5,3,0.0],[4,6,2,6,3,0.0],[4,6,0,0,4,11.1],[4,6,0,1,4,11.1],[4,6,0,2,4,0.0],[4,6,1,2,4,4.2],[4,6,1,3,4,4.2],[4,6,1,4,4,0.0],
+    [4,6,2,4,4,0.0],[4,6,2,5,4,0.0],[4,6,2,6,4,0.0],[4,7,0,4,0,0.0],[4,7,0,5,0,0.0],[4,7,0,6,0,0.0],[4,7,1,2,0,0.0],[4,7,1,3,0,0.0],
+    [4,7,1,4,0,0.0],[4,7,1,5,0,0.0],[4,7,2,1,0,0.0],[4,7,2,2,0,0.0],[4,7,2,3,0,0.0],[4,7,0,2,1,0.0],[4,7,0,3,1,0.0],[4,7,0,4,1,0.0],
+    [4,7,0,5,1,0.0],[4,7,0,6,1,0.0],[4,7,1,1,1,0.0],[4,7,1,2,1,0.0],[4,7,1,3,1,0.0],[4,7,1,4,1,0.0],[4,7,1,5,1,0.0],[4,7,1,6,1,0.0],
+    [4,7,2,1,1,0.0],[4,7,2,2,1,0.0],[4,7,2,3,1,0.0],[4,7,2,4,1,0.0],[4,7,2,5,1,0.0],[4,7,0,1,2,0.0],[4,7,0,2,2,0.0],[4,7,0,3,2,0.0],
+    [4,7,0,4,2,0.0],[4,7,0,5,2,0.0],[4,7,1,1,2,0.0],[4,7,1,2,2,1.2],[4,7,1,3,2,0.0],[4,7,1,4,2,0.0],[4,7,1,5,2,0.0],[4,7,1,6,2,0.0],
+    [4,7,2,2,2,0.0],[4,7,2,3,2,0.0],[4,7,2,4,2,0.0],[4,7,2,5,2,0.0],[4,7,2,6,2,0.0],[4,7,0,1,3,2.8],[4,7,0,2,3,0.0],[4,7,0,3,3,1.9],
+    [4,7,0,4,3,0.0],[4,7,1,1,3,0.0],[4,7,1,2,3,8.3],[4,7,1,3,3,0.0],[4,7,1,4,3,0.0],[4,7,1,5,3,0.0],[4,7,1,6,3,0.0],[4,7,2,3,3,0.0],
+    [4,7,2,4,3,1.9],[4,7,2,5,3,0.0],[4,7,2,6,3,2.8],[4,7,0,1,4,0.0],[4,7,0,2,4,0.0],[4,7,1,3,4,0.0],[4,7,1,4,4,0.0],[4,7,2,5,4,0.0],
+    [4,7,2,6,4,0.0],[4,8,0,4,0,0.0],[4,8,0,6,0,0.0],[4,8,0,8,0,0.0],[4,8,1,2,0,0.0],[4,8,1,4,0,0.0],[4,8,1,6,0,0.0],[4,8,2,0,0,0.0],
+    [4,8,2,2,0,0.0],[4,8,2,4,0,0.0],[4,8,0,4,1,0.0],[4,8,0,5,1,0.0],[4,8,0,6,1,0.0],[4,8,1,2,1,0.0],[4,8,1,3,1,0.0],[4,8,1,4,1,0.0],
+    [4,8,1,5,1,0.0],[4,8,1,6,1,0.0],[4,8,2,2,1,0.0],[4,8,2,3,1,0.0],[4,8,2,4,1,0.0],[4,8,0,2,2,0.0],[4,8,0,3,2,0.0],[4,8,0,4,2,0.0],
+    [4,8,0,5,2,0.0],[4,8,0,6,2,0.0],[4,8,1,0,2,0.0],[4,8,1,2,2,0.0],[4,8,1,3,2,0.0],[4,8,1,4,2,0.0],[4,8,1,5,2,0.0],[4,8,1,6,2,0.0],
+    [4,8,1,8,2,0.0],[4,8,2,2,2,0.0],[4,8,2,3,2,0.0],[4,8,2,4,2,0.0],[4,8,2,5,2,0.0],[4,8,2,6,2,0.0],[4,8,0,2,3,0.0],[4,8,0,3,3,0.0],
+    [4,8,0,4,3,0.0],[4,8,1,2,3,0.0],[4,8,1,3,3,0.0],[4,8,1,4,3,0.0],[4,8,1,5,3,0.0],[4,8,1,6,3,0.0],[4,8,2,4,3,0.0],[4,8,2,5,3,0.0],
+    [4,8,2,6,3,0.0],[4,8,0,0,4,27.8],[4,8,0,2,4,0.0],[4,8,0,4,4,0.0],[4,8,1,2,4,0.0],[4,8,1,4,4,4.2],[4,8,1,6,4,0.0],[4,8,2,4,4,0.0],
+    [4,8,2,6,4,0.0],[4,8,2,8,4,0.0],[2,5,0,1,0,0.0],[2,5,0,2,0,0.0],[2,5,0,3,0,0.0],[2,5,0,4,0,0.0],[2,5,0,5,0,0.0],[2,5,1,0,0,0.0],
+    [2,5,1,1,0,0.0],[2,5,1,2,0,0.0],[2,5,1,3,0,0.0],[2,5,1,4,0,0.0],[2,5,0,0,1,0.0],[2,5,0,1,1,0.0],[2,5,0,2,1,0.0],[2,5,0,3,1,0.0],
+    [2,5,0,4,1,0.0],[2,5,1,1,1,0.0],[2,5,1,2,1,0.0],[2,5,1,3,1,0.0],[2,5,1,4,1,0.0],[2,5,1,5,1,0.0],[2,5,0,0,2,0.0],[2,5,0,1,2,0.0],
+    [2,5,0,2,2,0.0],[2,5,0,3,2,0.0],[2,5,1,2,2,0.0],[2,5,1,3,2,0.0],[2,5,1,4,2,0.0],[2,5,1,5,2,0.0],[2,6,0,0,0,0.0],[2,6,0,1,0,0.0],
+    [2,6,0,2,0,0.0],[2,6,0,3,0,0.0],[2,6,0,4,0,0.0],[2,6,0,5,0,0.0],[2,6,0,6,0,0.0],[2,6,1,0,0,0.0],[2,6,1,1,0,0.0],[2,6,1,2,0,0.0],
+    [2,6,1,3,0,0.0],[2,6,1,4,0,0.0],[2,6,1,5,0,0.0],[2,6,1,6,0,0.0],[2,6,0,0,1,0.0],[2,6,0,1,1,0.0],[2,6,0,2,1,0.0],[2,6,0,3,1,0.0],
+    [2,6,0,4,1,0.0],[2,6,0,5,1,0.0],[2,6,1,1,1,0.0],[2,6,1,2,1,0.0],[2,6,1,3,1,0.0],[2,6,1,4,1,0.0],[2,6,1,5,1,0.0],[2,6,1,6,1,0.0],
+    [2,6,0,0,2,0.0],[2,6,0,1,2,0.0],[2,6,0,2,2,0.0],[2,6,0,3,2,0.0],[2,6,0,4,2,0.0],[2,6,1,2,2,0.0],[2,6,1,3,2,0.0],[2,6,1,4,2,0.0],
+    [2,6,1,5,2,0.0],[2,6,1,6,2,0.0],[2,7,0,2,0,0.0],[2,7,0,3,0,0.0],[2,7,0,4,0,0.0],[2,7,0,5,0,0.0],[2,7,0,6,0,0.0],[2,7,1,1,0,0.0],
+    [2,7,1,2,0,0.0],[2,7,1,3,0,0.0],[2,7,1,4,0,0.0],[2,7,1,5,0,0.0],[2,7,0,1,1,0.0],[2,7,0,2,1,0.0],[2,7,0,3,1,0.0],[2,7,0,4,1,0.0],
+    [2,7,0,5,1,0.0],[2,7,0,6,1,0.0],[2,7,1,1,1,0.0],[2,7,1,2,1,0.0],[2,7,1,3,1,0.0],[2,7,1,4,1,0.0],[2,7,1,5,1,0.0],[2,7,1,6,1,0.0],
+    [2,7,0,1,2,0.0],[2,7,0,2,2,0.0],[2,7,0,3,2,0.0],[2,7,0,4,2,0.0],[2,7,1,3,2,0.0],[2,7,1,4,2,0.0],[2,7,1,5,2,0.0],[2,7,1,6,2,0.0],
+    [2,8,0,2,0,0.0],[2,8,0,4,0,0.0],[2,8,0,5,0,0.0],[2,8,0,6,0,0.0],[2,8,0,8,0,0.0],[2,8,1,0,0,0.0],[2,8,1,2,0,0.0],[2,8,1,3,0,0.0],
+    [2,8,1,4,0,0.0],[2,8,1,6,0,0.0],[2,8,0,2,1,0.0],[2,8,0,3,1,0.0],[2,8,0,4,1,0.0],[2,8,0,5,1,0.0],[2,8,0,6,1,0.0],[2,8,1,2,1,0.0],
+    [2,8,1,3,1,0.0],[2,8,1,4,1,0.0],[2,8,1,5,1,0.0],[2,8,1,6,1,0.0],[2,8,0,0,2,0.0],[2,8,0,2,2,0.0],[2,8,0,3,2,0.0],[2,8,0,4,2,0.0],
+    [2,8,0,6,2,0.0],[2,8,1,2,2,0.0],[2,8,1,4,2,0.0],[2,8,1,5,2,0.0],[2,8,1,6,2,0.0],[2,8,1,8,2,0.0],[6,2,0,0,0,0.0],[6,2,0,1,0,0.0],
+    [6,2,0,2,0,0.0],[6,2,1,0,0,0.0],[6,2,1,1,0,0.0],[6,2,1,2,0,0.0],[6,2,2,0,0,0.0],[6,2,2,1,0,0.0],[6,2,2,2,0,0.0],[6,2,3,0,0,0.0],
+    [6,2,3,1,0,0.0],[6,2,3,2,0,0.0],[6,2,0,0,1,0.0],[6,2,0,1,1,0.0],[6,2,1,0,1,0.0],[6,2,1,1,1,0.0],[6,2,1,2,1,0.0],[6,2,2,0,1,0.0],
+    [6,2,2,1,1,0.0],[6,2,2,2,1,0.0],[6,2,3,1,1,0.0],[6,2,3,2,1,0.0],[6,2,0,0,2,0.0],[6,2,1,0,2,0.0],[6,2,1,1,2,0.0],[6,2,1,2,2,0.0],
+    [6,2,2,0,2,0.0],[6,2,2,1,2,0.0],[6,2,2,2,2,0.0],[6,2,3,2,2,0.0],[6,3,0,2,0,0.0],[6,3,0,3,0,0.0],[6,3,1,1,0,0.0],[6,3,1,2,0,0.0],
+    [6,3,1,3,0,0.0],[6,3,2,0,0,0.0],[6,3,2,1,0,0.0],[6,3,2,2,0,0.0],[6,3,3,0,0,0.0],[6,3,3,1,0,0.0],[6,3,0,1,1,0.0],[6,3,0,2,1,0.0],
+    [6,3,1,0,1,0.0],[6,3,1,1,1,0.0],[6,3,1,2,1,1.4],[6,3,1,3,1,0.0],[6,3,2,0,1,0.0],[6,3,2,1,1,0.0],[6,3,2,2,1,0.0],[6,3,2,3,1,0.0],
+    [6,3,3,1,1,0.0],[6,3,3,2,1,0.0],[6,3,0,0,2,0.0],[6,3,0,1,2,0.0],[6,3,1,0,2,4.2],[6,3,1,1,2,0.0],[6,3,1,2,2,6.9],[6,3,2,1,2,1.4],
+    [6,3,2,2,2,0.0],[6,3,2,3,2,4.2],[6,3,3,2,2,0.0],[6,3,3,3,2,0.0],[6,3,0,0,3,0.0],[6,3,1,1,3,0.0],[6,3,2,2,3,0.0],[6,3,3,3,3,0.0],
+    [6,7,0,6,0,0.0],[6,7,1,4,0,0.0],[6,7,1,5,0,0.0],[6,7,2,2,0,0.0],[6,7,2,3,0,0.0],[6,7,3,1,0,0.0],[6,7,0,4,1,0.0],[6,7,0,5,1,0.0],
+    [6,7,0,6,1,0.0],[6,7,1,2,1,0.0],[6,7,1,3,1,0.0],[6,7,1,4,1,0.0],[6,7,1,5,1,0.0],[6,7,1,6,1,0.0],[6,7,2,1,1,0.0],[6,7,2,2,1,0.0],
+    [6,7,2,3,1,0.0],[6,7,2,4,1,0.0],[6,7,2,5,1,0.0],[6,7,3,1,1,0.0],[6,7,3,2,1,0.0],[6,7,3,3,1,0.0],[6,7,0,3,2,0.0],[6,7,0,4,2,0.0],
+    [6,7,0,5,2,0.0],[6,7,1,1,2,0.0],[6,7,1,2,2,0.0],[6,7,1,3,2,0.0],[6,7,1,4,2,0.0],[6,7,1,5,2,0.0],[6,7,1,6,2,0.0],[6,7,2,1,2,0.0],
+    [6,7,2,2,2,0.0],[6,7,2,3,2,0.0],[6,7,2,4,2,0.0],[6,7,2,5,2,0.0],[6,7,2,6,2,0.0],[6,7,3,2,2,0.0],[6,7,3,3,2,0.0],[6,7,3,4,2,0.0],
+    [6,7,0,2,3,0.0],[6,7,0,3,3,0.0],[6,7,0,4,3,0.0],[6,7,1,1,3,1.3],[6,7,1,2,3,0.4],[6,7,1,3,3,0.0],[6,7,1,4,3,0.0],[6,7,1,5,3,0.0],
+    [6,7,1,6,3,0.0],[6,7,2,1,3,0.0],[6,7,2,2,3,0.0],[6,7,2,3,3,0.2],[6,7,2,4,3,0.0],[6,7,2,5,3,0.0],[6,7,2,6,3,0.0],[6,7,3,3,3,0.0],
+    [6,7,3,4,3,0.0],[6,7,3,5,3,0.0],[6,7,0,1,4,8.3],[6,7,0,2,4,0.0],[6,7,0,3,4,0.0],[6,7,1,1,4,0.0],[6,7,1,2,4,7.6],[6,7,1,3,4,2.2],
+    [6,7,1,4,4,0.0],[6,7,1,5,4,0.0],[6,7,2,2,4,0.0],[6,7,2,3,4,1.3],[6,7,2,4,4,0.0],[6,7,2,5,4,0.0],[6,7,2,6,4,0.0],[6,7,3,4,4,0.0],
+    [6,7,3,5,4,0.0],[6,7,3,6,4,0.0],[6,7,0,1,5,0.0],[6,7,0,2,5,8.3],[6,7,1,1,5,0.0],[6,7,1,2,5,12.5],[6,7,1,3,5,3.1],[6,7,1,4,5,0.0],
+    [6,7,2,3,5,6.2],[6,7,2,4,5,0.0],[6,7,2,5,5,0.0],[6,7,2,6,5,0.0],[6,7,3,5,5,0.0],[6,7,3,6,5,0.0],[6,8,0,6,0,0.0],[6,8,0,8,0,0.0],
+    [6,8,1,4,0,0.0],[6,8,1,6,0,0.0],[6,8,2,2,0,0.0],[6,8,2,4,0,0.0],[6,8,3,0,0,0.0],[6,8,3,2,0,0.0],[6,8,0,6,1,0.0],[6,8,1,4,1,0.0],
+    [6,8,1,6,1,0.0],[6,8,2,2,1,0.0],[6,8,2,4,1,0.0],[6,8,3,2,1,0.0],[6,8,0,4,2,0.0],[6,8,0,5,2,0.0],[6,8,0,6,2,0.0],[6,8,1,2,2,0.0],
+    [6,8,1,3,2,0.0],[6,8,1,4,2,0.0],[6,8,1,5,2,0.0],[6,8,1,6,2,0.0],[6,8,1,8,2,0.0],[6,8,2,0,2,0.0],[6,8,2,2,2,0.0],[6,8,2,3,2,0.0],
+    [6,8,2,4,2,0.0],[6,8,2,5,2,0.0],[6,8,2,6,2,0.0],[6,8,3,2,2,0.0],[6,8,3,3,2,0.0],[6,8,3,4,2,0.0],[6,8,0,3,3,0.0],[6,8,0,4,3,0.0],
+    [6,8,0,5,3,0.0],[6,8,1,2,3,0.0],[6,8,1,3,3,0.0],[6,8,1,4,3,0.0],[6,8,1,5,3,0.0],[6,8,1,6,3,0.0],[6,8,2,2,3,0.0],[6,8,2,3,3,0.0],
+    [6,8,2,4,3,0.0],[6,8,2,5,3,0.0],[6,8,2,6,3,0.0],[6,8,3,3,3,0.0],[6,8,3,4,3,0.0],[6,8,3,5,3,0.0],[6,8,0,2,4,0.0],[6,8,0,3,4,0.0],
+    [6,8,0,4,4,0.0],[6,8,1,0,4,0.0],[6,8,1,2,4,0.0],[6,8,1,3,4,0.0],[6,8,1,4,4,0.0],[6,8,1,5,4,0.0],[6,8,1,6,4,0.0],[6,8,2,2,4,0.0],
+    [6,8,2,3,4,0.0],[6,8,2,4,4,0.0],[6,8,2,5,4,0.0],[6,8,2,6,4,0.0],[6,8,2,8,4,0.0],[6,8,3,4,4,0.0],[6,8,3,5,4,0.0],[6,8,3,6,4,0.0],
+    [6,8,0,2,5,0.0],[6,8,1,2,5,0.0],[6,8,1,4,5,0.0],[6,8,2,4,5,0.0],[6,8,2,6,5,0.0],[6,8,3,6,5,0.0],[6,8,0,0,6,50.0],[6,8,0,2,6,0.0],
+    [6,8,1,2,6,0.0],[6,8,1,4,6,0.0],[6,8,2,4,6,0.0],[6,8,2,6,6,0.0],[6,8,3,6,6,0.0],[6,8,3,8,6,0.0],[8,2,0,2,0,0.0],[8,2,1,0,0,0.0],
+    [8,2,1,1,0,0.0],[8,2,1,2,0,0.0],[8,2,2,0,0,0.0],[8,2,2,1,0,0.0],[8,2,2,2,0,0.0],[8,2,3,0,0,0.0],[8,2,3,1,0,0.0],[8,2,3,2,0,0.0],
+    [8,2,4,0,0,0.0],[8,2,0,1,1,0.0],[8,2,1,0,1,0.0],[8,2,1,1,1,0.0],[8,2,1,2,1,0.0],[8,2,2,0,1,0.0],[8,2,2,1,1,0.0],[8,2,2,2,1,0.0],
+    [8,2,3,0,1,0.0],[8,2,3,1,1,0.0],[8,2,3,2,1,0.0],[8,2,4,1,1,0.0],[8,2,0,0,2,0.0],[8,2,1,0,2,0.0],[8,2,1,1,2,0.0],[8,2,1,2,2,0.0],
+    [8,2,2,0,2,0.0],[8,2,2,1,2,0.0],[8,2,2,2,2,0.0],[8,2,3,0,2,0.0],[8,2,3,1,2,0.0],[8,2,3,2,2,0.0],[8,2,4,2,2,0.0],[8,3,0,3,0,0.0],
+    [8,3,1,2,0,0.0],[8,3,1,3,0,0.0],[8,3,2,1,0,0.0],[8,3,2,2,0,0.0],[8,3,3,0,0,0.0],[8,3,3,1,0,0.0],[8,3,4,0,0,0.0],[8,3,0,2,1,0.0],
+    [8,3,1,1,1,0.0],[8,3,1,2,1,0.0],[8,3,1,3,1,0.0],[8,3,2,0,1,0.0],[8,3,2,1,1,0.0],[8,3,2,2,1,0.0],[8,3,2,3,1,0.0],[8,3,3,0,1,0.0],
+    [8,3,3,1,1,0.0],[8,3,3,2,1,0.0],[8,3,4,1,1,0.0],[8,3,0,1,2,0.0],[8,3,1,0,2,0.0],[8,3,1,1,2,0.0],[8,3,1,2,2,0.0],[8,3,2,0,2,0.0],
+    [8,3,2,1,2,0.0],[8,3,2,2,2,0.0],[8,3,2,3,2,0.0],[8,3,3,1,2,0.0],[8,3,3,2,2,0.0],[8,3,3,3,2,0.0],[8,3,4,2,2,0.0],[8,3,0,0,3,0.0],
+    [8,3,1,0,3,0.0],[8,3,1,1,3,0.0],[8,3,2,1,3,0.0],[8,3,2,2,3,0.0],[8,3,3,2,3,0.0],[8,3,3,3,3,0.0],[8,3,4,3,3,0.0],[8,4,0,4,0,0.0],
+    [8,4,1,2,0,0.0],[8,4,1,3,0,0.0],[8,4,1,4,0,0.0],[8,4,2,0,0,0.0],[8,4,2,1,0,0.0],[8,4,2,2,0,0.0],[8,4,2,3,0,0.0],[8,4,2,4,0,0.0],
+    [8,4,3,0,0,0.0],[8,4,3,1,0,0.0],[8,4,3,2,0,0.0],[8,4,4,0,0,0.0],[8,4,0,3,1,0.0],[8,4,1,1,1,0.0],[8,4,1,2,1,0.0],[8,4,1,3,1,0.0],
+    [8,4,1,4,1,0.0],[8,4,2,0,1,0.0],[8,4,2,1,1,0.0],[8,4,2,2,1,0.0],[8,4,2,3,1,0.0],[8,4,2,4,1,0.0],[8,4,3,0,1,0.0],[8,4,3,1,1,0.0],
+    [8,4,3,2,1,0.0],[8,4,3,3,1,0.0],[8,4,4,1,1,0.0],[8,4,0,2,2,0.0],[8,4,1,0,2,0.0],[8,4,1,1,2,0.0],[8,4,1,2,2,0.0],[8,4,1,3,2,0.0],
+    [8,4,1,4,2,0.0],[8,4,2,0,2,0.0],[8,4,2,1,2,0.0],[8,4,2,2,2,0.0],[8,4,2,3,2,0.0],[8,4,2,4,2,0.0],[8,4,3,0,2,0.0],[8,4,3,1,2,0.0],
+    [8,4,3,2,2,0.0],[8,4,3,3,2,0.0],[8,4,3,4,2,0.0],[8,4,4,2,2,0.0],[8,4,0,1,3,0.0],[8,4,1,0,3,0.0],[8,4,1,1,3,0.0],[8,4,1,2,3,0.0],
+    [8,4,1,3,3,0.0],[8,4,2,0,3,0.0],[8,4,2,1,3,0.0],[8,4,2,2,3,0.0],[8,4,2,3,3,0.0],[8,4,2,4,3,0.0],[8,4,3,1,3,0.0],[8,4,3,2,3,0.0],
+    [8,4,3,3,3,0.0],[8,4,3,4,3,0.0],[8,4,4,3,3,0.0],[8,4,0,0,4,0.0],[8,4,1,0,4,0.0],[8,4,1,1,4,0.0],[8,4,1,2,4,0.0],[8,4,2,0,4,0.0],
+    [8,4,2,1,4,0.0],[8,4,2,2,4,0.0],[8,4,2,3,4,0.0],[8,4,2,4,4,0.0],[8,4,3,2,4,0.0],[8,4,3,3,4,0.0],[8,4,3,4,4,0.0],[8,4,4,4,4,0.0],
+    [8,5,0,5,0,0.0],[8,5,1,3,0,0.0],[8,5,1,4,0,0.0],[8,5,2,2,0,0.0],[8,5,2,3,0,0.0],[8,5,3,1,0,0.0],[8,5,3,2,0,0.0],[8,5,4,0,0,0.0],
+    [8,5,0,4,1,0.0],[8,5,1,2,1,0.0],[8,5,1,3,1,0.0],[8,5,1,4,1,0.0],[8,5,1,5,1,0.0],[8,5,2,1,1,0.0],[8,5,2,2,1,0.0],[8,5,2,3,1,0.0],
+    [8,5,2,4,1,0.0],[8,5,3,0,1,0.0],[8,5,3,1,1,0.0],[8,5,3,2,1,0.0],[8,5,3,3,1,0.0],[8,5,4,1,1,0.0],[8,5,0,3,2,0.0],[8,5,1,1,2,0.0],
+    [8,5,1,2,2,0.0],[8,5,1,3,2,0.0],[8,5,1,4,2,0.0],[8,5,1,5,2,0.0],[8,5,2,0,2,0.0],[8,5,2,1,2,0.0],[8,5,2,2,2,0.0],[8,5,2,3,2,0.0],
+    [8,5,2,4,2,0.0],[8,5,2,5,2,0.0],[8,5,3,0,2,0.0],[8,5,3,1,2,0.0],[8,5,3,2,2,0.0],[8,5,3,3,2,0.0],[8,5,3,4,2,0.0],[8,5,4,2,2,0.0],
+    [8,5,0,2,3,0.0],[8,5,1,0,3,0.0],[8,5,1,1,3,0.0],[8,5,1,2,3,0.0],[8,5,1,3,3,0.0],[8,5,1,4,3,0.0],[8,5,2,0,3,0.0],[8,5,2,1,3,0.0],
+    [8,5,2,2,3,0.0],[8,5,2,3,3,0.0],[8,5,2,4,3,0.0],[8,5,2,5,3,0.0],[8,5,3,1,3,0.0],[8,5,3,2,3,0.0],[8,5,3,3,3,0.0],[8,5,3,4,3,0.0],
+    [8,5,3,5,3,0.0],[8,5,4,3,3,0.0],[8,5,0,1,4,0.0],[8,5,1,0,4,0.0],[8,5,1,1,4,3.5],[8,5,1,2,4,0.0],[8,5,1,3,4,0.0],[8,5,2,1,4,0.0],
+    [8,5,2,2,4,0.0],[8,5,2,3,4,1.0],[8,5,2,4,4,0.0],[8,5,3,2,4,0.0],[8,5,3,3,4,0.0],[8,5,3,4,4,0.0],[8,5,3,5,4,0.0],[8,5,4,4,4,0.0],
+    [8,5,0,0,5,0.0],[8,5,1,1,5,0.0],[8,5,1,2,5,0.0],[8,5,2,2,5,0.0],[8,5,2,3,5,0.0],[8,5,3,3,5,0.0],[8,5,3,4,5,0.0],[8,5,4,5,5,0.0],
+    [8,6,0,6,0,0.0],[8,6,1,4,0,0.0],[8,6,1,5,0,0.0],[8,6,1,6,0,0.0],[8,6,2,2,0,0.0],[8,6,2,3,0,0.0],[8,6,2,4,0,0.0],[8,6,3,0,0,0.0],
+    [8,6,3,1,0,0.0],[8,6,3,2,0,0.0],[8,6,4,0,0,0.0],[8,6,0,5,1,0.0],[8,6,1,3,1,0.0],[8,6,1,4,1,0.0],[8,6,1,5,1,0.0],[8,6,1,6,1,0.0],
+    [8,6,2,1,1,0.0],[8,6,2,2,1,0.0],[8,6,2,3,1,0.0],[8,6,2,4,1,0.0],[8,6,2,5,1,0.0],[8,6,3,0,1,0.0],[8,6,3,1,1,0.0],[8,6,3,2,1,0.0],
+    [8,6,3,3,1,0.0],[8,6,4,1,1,0.0],[8,6,0,4,2,0.0],[8,6,1,2,2,0.0],[8,6,1,3,2,0.0],[8,6,1,4,2,0.0],[8,6,1,5,2,0.0],[8,6,1,6,2,0.0],
+    [8,6,2,0,2,0.0],[8,6,2,1,2,0.0],[8,6,2,2,2,0.0],[8,6,2,3,2,0.0],[8,6,2,4,2,0.0],[8,6,2,5,2,0.0],[8,6,2,6,2,0.0],[8,6,3,0,2,0.0],
+    [8,6,3,1,2,0.0],[8,6,3,2,2,0.0],[8,6,3,3,2,0.0],[8,6,3,4,2,0.0],[8,6,4,2,2,0.0],[8,6,0,3,3,0.0],[8,6,1,1,3,0.0],[8,6,1,2,3,1.6],
+    [8,6,1,3,3,0.0],[8,6,1,4,3,0.0],[8,6,1,5,3,0.0],[8,6,2,0,3,0.0],[8,6,2,1,3,0.0],[8,6,2,2,3,0.0],[8,6,2,3,3,0.0],[8,6,2,4,3,0.7],
+    [8,6,2,5,3,0.0],[8,6,2,6,3,0.0],[8,6,3,1,3,0.0],[8,6,3,2,3,0.0],[8,6,3,3,3,0.0],[8,6,3,4,3,0.0],[8,6,3,5,3,0.0],[8,6,4,3,3,0.0],
+    [8,6,0,2,4,0.0],[8,6,1,0,4,0.0],[8,6,1,1,4,0.0],[8,6,1,2,4,1.9],[8,6,1,3,4,0.0],[8,6,1,4,4,0.0],[8,6,2,0,4,0.0],[8,6,2,1,4,0.0],
+    [8,6,2,2,4,0.0],[8,6,2,3,4,1.0],[8,6,2,4,4,1.8],[8,6,2,5,4,0.0],[8,6,2,6,4,0.0],[8,6,3,2,4,0.0],[8,6,3,3,4,0.0],[8,6,3,4,4,0.0],
+    [8,6,3,5,4,0.0],[8,6,3,6,4,0.0],[8,6,4,4,4,0.0],[8,6,0,1,5,0.0],[8,6,1,0,5,0.0],[8,6,1,1,5,0.0],[8,6,1,2,5,5.3],[8,6,1,3,5,0.0],
+    [8,6,2,1,5,22.2],[8,6,2,2,5,0.0],[8,6,2,3,5,0.0],[8,6,2,4,5,6.5],[8,6,2,5,5,22.2],[8,6,3,3,5,0.0],[8,6,3,4,5,0.0],[8,6,3,5,5,0.0],
+    [8,6,3,6,5,0.0],[8,6,4,5,5,0.0],[8,6,0,0,6,0.0],[8,6,1,0,6,0.0],[8,6,1,1,6,0.0],[8,6,1,2,6,0.0],[8,6,2,2,6,0.0],[8,6,2,3,6,0.0],
+    [8,6,2,4,6,0.0],[8,6,3,4,6,0.0],[8,6,3,5,6,0.0],[8,6,3,6,6,0.0],[8,6,4,6,6,0.0],[8,8,0,8,0,0.0],[8,8,2,4,0,0.0],[8,8,4,0,0,0.0],
+    [8,8,1,6,1,0.0],[8,8,3,2,1,0.0],[8,8,0,6,2,0.0],[8,8,1,4,2,0.0],[8,8,1,6,2,0.0],[8,8,1,8,2,0.0],[8,8,2,2,2,0.0],[8,8,2,4,2,2.5],
+    [8,8,2,6,2,0.0],[8,8,3,0,2,0.0],[8,8,3,2,2,0.0],[8,8,3,4,2,0.0],[8,8,4,2,2,0.0],[8,8,0,5,3,0.0],[8,8,1,3,3,0.0],[8,8,1,4,3,0.0],
+    [8,8,1,5,3,0.0],[8,8,1,6,3,0.0],[8,8,2,2,3,0.0],[8,8,2,3,3,0.0],[8,8,2,4,3,0.0],[8,8,2,5,3,0.0],[8,8,2,6,3,0.0],[8,8,3,2,3,0.0],
+    [8,8,3,3,3,0.0],[8,8,3,4,3,0.0],[8,8,3,5,3,0.0],[8,8,4,3,3,0.0],[8,8,0,4,4,0.0],[8,8,1,2,4,0.0],[8,8,1,3,4,0.0],[8,8,1,4,4,0.0],
+    [8,8,1,5,4,0.0],[8,8,1,6,4,0.0],[8,8,2,0,4,0.0],[8,8,2,2,4,0.0],[8,8,2,3,4,0.0],[8,8,2,4,4,3.4],[8,8,2,5,4,0.0],[8,8,2,6,4,0.0],
+    [8,8,2,8,4,0.0],[8,8,3,2,4,0.0],[8,8,3,3,4,0.0],[8,8,3,4,4,0.0],[8,8,3,5,4,0.0],[8,8,3,6,4,0.0],[8,8,4,4,4,0.0],[8,8,0,3,5,0.0],
+    [8,8,1,2,5,0.0],[8,8,1,3,5,0.0],[8,8,1,4,5,0.0],[8,8,1,5,5,0.0],[8,8,2,2,5,0.0],[8,8,2,3,5,0.0],[8,8,2,4,5,0.0],[8,8,2,5,5,0.0],
+    [8,8,2,6,5,0.0],[8,8,3,3,5,0.0],[8,8,3,4,5,10.0],[8,8,3,5,5,0.0],[8,8,3,6,5,14.3],[8,8,4,5,5,0.0],[8,8,0,2,6,0.0],[8,8,1,0,6,0.0],
+    [8,8,1,2,6,0.0],[8,8,1,4,6,25.0],[8,8,2,2,6,0.0],[8,8,2,4,6,15.0],[8,8,2,6,6,0.0],[8,8,3,4,6,25.0],[8,8,3,6,6,0.0],[8,8,3,8,6,0.0],
+    [8,8,4,6,6,0.0],[8,8,1,2,7,0.0],[8,8,3,6,7,0.0],[8,8,0,0,8,100.0],[8,8,2,4,8,100.0],[8,8,4,8,8,100.0],[0,2,0,0,0,0.0],[0,2,0,1,0,100.0],
+    [0,2,0,2,0,0.0],[0,3,0,0,0,0.0],[0,3,0,1,0,0.0],[0,3,0,2,0,0.0],[0,3,0,3,0,0.0],[0,4,0,0,0,0.0],[0,4,0,1,0,0.0],[0,4,0,2,0,0.0],
+    [0,4,0,3,0,0.0],[0,4,0,4,0,0.0],[0,5,0,0,0,0.0],[0,5,0,1,0,0.0],[0,5,0,2,0,0.0],[0,5,0,3,0,0.0],[0,5,0,4,0,0.0],[0,5,0,5,0,0.0],
+    [0,6,0,0,0,0.0],[0,6,0,1,0,0.0],[0,6,0,2,0,0.0],[0,6,0,3,0,0.0],[0,6,0,4,0,0.0],[0,6,0,5,0,0.0],[0,6,0,6,0,0.0],[0,7,0,1,0,0.0],
+    [0,7,0,2,0,0.0],[0,7,0,3,0,0.0],[0,7,0,4,0,0.0],[0,7,0,5,0,0.0],[0,7,0,6,0,0.0],[0,8,0,0,0,0.0],[0,8,0,2,0,0.0],[0,8,0,3,0,0.0],
+    [0,8,0,4,0,0.0],[0,8,0,5,0,0.0],[0,8,0,6,0,0.0],[0,8,0,8,0,0.0],[2,0,0,0,0,50.0],[2,0,1,0,0,0.0],[4,0,0,0,0,27.8],[4,0,1,0,0,8.3],
+    [4,0,2,0,0,0.0],[6,0,0,0,0,0.0],[6,0,1,0,0,0.0],[6,0,2,0,0,0.0],[6,0,3,0,0,0.0],[8,0,0,0,0,0.0],[8,0,1,0,0,0.0],[8,0,2,0,0,0.0],
+    [8,0,3,0,0,0.0],[8,0,4,0,0,0.0]
+],
+};
+const PAIR_ARM_5 = new Map();
+for (const [drE, drC, arE, arC, pair, prob] of PAIR_ARM_RAW_DATA["5"]) {
+    PAIR_ARM_5.set(`${drE}e${drC}c_${arE}e${arC}c_${pair}`, prob);
+}
+const PROB_THRESHOLDS = ["10", "20", "30", "40", "50", "60", "70", "80", "90", "100"];
+
+// 設定(手数・方式)での確率。片側(normal / inverse)ぶん。
+//  5手: 実測の% (データなしは null)
+//  6手・7手: シートの10%刻みのうち、条件を満たす最大の% (どれも満たさなければ 0)
+function probSideOk(drm, arm, pair, moves, mode, threshold) {
+    if (mode=="pair") {
+        const minPair = PROB_FILTER_DATA.pairs[moves][threshold][drm];
+        return minPair!==undefined && minPair!==null && pair>=minPair;
+    }
+    const e = PROB_FILTER_DATA.arm[moves][threshold][drm];
+    if (e=="n") {
+        return true;
+    }
+    return !!e && pair>=e[0] && e[1].includes(arm);
+}
+function probSideValue(drm, arm, pair, setting) {
+    if (setting.moves=="5") {
+        const p = PAIR_ARM_5.get(`${drm}_${arm}_${pair}`);
+        return p===undefined ? null : p;
+    }
+    let best = 0;
+    for (const t of PROB_THRESHOLDS) {
+        if (probSideOk(drm, arm, pair, setting.moves, setting.mode, t)) {
+            best = +t;
+        }
+    }
+    return best;
+}
+
+// 確率バッジ用の設定(フィルタのON/OFFに関係なく、選ばれている手数・方式を使う)。
+let probSetting = {moves: "7", mode: "pair"};
+
+function applyProbFilter(rzp, probFilter) {
+    rzp.prob = {
+        moves: +probSetting.moves,
+        mode: probSetting.mode,
+        normal: probSideValue(rzp.DRm, rzp.ARmNormal, rzp.ARPairNormal, probSetting),
+        inverse: probSideValue(rzp.DRm, rzp.ARmInverse, rzp.ARPairInverse, probSetting),
+    };
+    if (!probFilter) {
+        return true;
+    }
+    if (probFilter.moves=="5") {
+        rzp.probFilterSides = ["normal", "inverse"].filter(side =>
+            rzp.prob[side]!==null && rzp.prob[side]>=+probFilter.threshold);
+        return rzp.probFilterSides.length>0;
+    }
+    const sides = [
+        ["normal", rzp.ARmNormal, rzp.ARPairNormal],
+        ["inverse", rzp.ARmInverse, rzp.ARPairInverse],
+    ];
+    let ok;
+    if (probFilter.mode=="pair") {
+        const minPair = PROB_FILTER_DATA.pairs[probFilter.moves][probFilter.threshold][rzp.DRm];
+        ok = side => minPair!==undefined && minPair!==null && side[2]>=minPair;
+    } else {
+        const e = PROB_FILTER_DATA.arm[probFilter.moves][probFilter.threshold][rzp.DRm];
+        if (e=="n") {
+            // 0e0c: RZPの時点でDRが完成している。
+            rzp.probFilterSides = ["normal", "inverse"];
+            return true;
+        }
+        ok = side => !!e && side[2]>=e[0] && e[1].includes(side[1]);
+    }
+    rzp.probFilterSides = sides.filter(ok).map(s => s[0]);
+    return rzp.probFilterSides.length>0;
+}
+
+function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], probFilter = null) {
     const scrambleTable = Cube.makeTable(scramble);
     const inverseTable = Cube.makeTable(reverse(scramble));
 
@@ -1590,32 +1929,37 @@ function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = []) 
                 for (let c in cands) {
                     cand = c;
                 }
-                if ((first=="" || first==cand[0]+"'" || first==cand[2]+"'") &&
-                    (last=="" || last==cand[0] || last==cand[2]) &&
-                    (cube.drBadEdge(axis)==0 && cube.drBadCorner(axis)==0 ||
-                     cube.drBadEdge(axis)==4 && cube.drBadCorner(axis)==4 ||
-                     cube.drBadEdge(axis)==2 && cube.drBadCorner(axis)==3 ||
-                     cube.drBadEdge(axis)==2 && cube.drBadCorner(axis)==4 ||
-                     specialRZPTypes.includes("6e4c") && cube.drBadEdge(axis)==6 && cube.drBadCorner(axis)==4 ||
-                     specialRZPTypes.includes("8e7c") && cube.drBadEdge(axis)==8 && cube.drBadCorner(axis)==7 ||
-                     specialRZPTypes.includes("8e8c") && cube.drBadEdge(axis)==8 && cube.drBadCorner(axis)==8 ||
-                     specialRZPTypes.includes("4e7c") && cube.drBadEdge(axis)==4 && cube.drBadCorner(axis)==7 ||
-                     specialRZPTypes.includes("6e3c") && cube.drBadEdge(axis)==6 && cube.drBadCorner(axis)==3 ||
+                if (!((first=="" || first==cand[0]+"'" || first==cand[2]+"'") &&
+                      (last=="" || last==cand[0] || last==cand[2]))) {
+                    continue;
+                }
+                const be = cube.drBadEdge(axis), bc = cube.drBadCorner(axis);
+                if ((be==0 && bc==0 ||
+                     be==4 && bc==4 ||
+                     be==2 && bc==3 ||
+                     be==2 && bc==4 ||
+                     specialRZPTypes.includes("6e4c") && be==6 && bc==4 ||
+                     specialRZPTypes.includes("8e7c") && be==8 && bc==7 ||
+                     specialRZPTypes.includes("8e8c") && be==8 && bc==8 ||
+                     specialRZPTypes.includes("4e7c") && be==4 && bc==7 ||
+                     specialRZPTypes.includes("6e3c") && be==6 && bc==3 ||
                      (specialRZPTypes.includes("4e5c_1") || specialRZPTypes.includes("4e5c_2") ||
                       specialRZPTypes.includes("4e5c_3") || specialRZPTypes.includes("4e5c_4")) &&
-                     cube.drBadEdge(axis)==4 && cube.drBadCorner(axis)==5 ||
+                     be==4 && bc==5 ||
                      (specialRZPTypes.includes("4e6c_1") || specialRZPTypes.includes("4e6c_2")) &&
-                     cube.drBadEdge(axis)==4 && cube.drBadCorner(axis)==6 ||
+                     be==4 && bc==6 ||
                      specialRZPTypes.some(t => t.startsWith("4e3c_")) &&
-                     cube.drBadEdge(axis)==4 && cube.drBadCorner(axis)==3)) {
+                     be==4 && bc==3)) {
                         const rzp = !rev ?
                             new RZP(scramble, eo, axis, normal, reverse(inverse), false) :
                             new RZP(scramble, eo, axis, reverse(inverse), normal, false);
-                        rzps.push(rzp);
-                        postMessage({
-                            type: "rzp",
-                            rzp: rzp,
-                        });
+                        if (applyProbFilter(rzp, probFilter)) {
+                            rzps.push(rzp);
+                            post({
+                                type: "rzp",
+                                rzp: rzp,
+                            });
+                        }
                 }
             }
             return;
@@ -1767,7 +2111,7 @@ function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = []) 
         if (rzps.length>=maxNum) {
             break;
         }
-        postMessage({
+        post({
             type: "rzp_depth",
             depth: depth,
         });
@@ -1879,7 +2223,7 @@ const drTable = new Map();
 {
     const cube = new Cube();
 
-    drTable.set(cube.extractDR("F/B", "U/D"), 0);
+    drTable.set(Cube.drKeyFromString(cube.extractDR("F/B", "U/D")), 0);
     let P = [cube.extractDR("F/B", "U/D")];
 
     for (let d=1; d<=drTableMax; d++) {
@@ -1899,8 +2243,9 @@ const drTable = new Map();
                 cube.move(m);
 
                 const dr2 = cube.extractDR("F/B", "U/D");
-                if (!drTable.has(dr2)) {
-                    drTable.set(dr2, d);
+                const k2 = Cube.drKeyFromString(dr2);
+                if (!drTable.has(k2)) {
+                    drTable.set(k2, d);
                     P2.push(dr2);
                 }
 
@@ -1962,7 +2307,7 @@ function checkTriggerWindow(win, spec, isValidTrig, isLastAxisQT, classifyMiddle
     return spec.sameAxis ? T1[0] == T2[0] : T1[0] != T2[0];
 }
 
-function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restrictTriggerForm = false, drCases = null) {
+function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restrictTriggerForm = false, drCases = null, moveFilter = null) {
     const scrambleTable = Cube.makeTable(scramble);
     const inverseTable = Cube.makeTable(reverse(scramble));
 
@@ -2086,31 +2431,40 @@ function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restri
                 if (drCases && !drCases.includes(dr.htrSubset)) {
                     return;
                 }
-                postMessage({
-                    type: "dr",
-                    dr: dr,
-                });
-                num++;
                 const finish = searchFinish(scramble, dr, maxFinishDepth);
                 if (finish) {
-                    postMessage({
-                        type: "finish",
-                        finish: finish,
-                    });
-                } else {
-                    postMessage({
-                        type: "finish_fail",
-                        finish: `> ${maxFinishDepth}`,
+                    finish.stages = analyzeFinish(scramble, dr, finish.normal);
+                    const fn = finish.normal;
+                    finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
+                    finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+                }
+                // HTR / LS / finish までの手数のフィルター(通らない DR は表示も数えもしない)
+                if (passMoveFilter(finish, dr, moveFilter)) {
+                    post({
+                        type: "dr",
                         dr: dr,
                     });
+                    num++;
+                    if (finish) {
+                        post({
+                            type: "finish",
+                            finish: finish,
+                        });
+                    } else {
+                        post({
+                            type: "finish_fail",
+                            finish: `> ${maxFinishDepth}`,
+                            dr: dr,
+                        });
+                    }
                 }
             }
         }
 
         let h = drTableMax+1;
-        const dr = cube.extractDR(rzp.eo.axis, rzp.axis);
-        if (drTable.has(dr)) {
-            h = Math.min(h, drTable.get(dr));
+        const drh = drTable.get(cube.extractDRKey(rzp.eo.axis, rzp.axis));
+        if (drh!==undefined) {
+            h = Math.min(h, drh);
         }
         if (depth+h>maxDepthN) {
             return;
@@ -2288,7 +2642,7 @@ function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restri
         if (num>=maxNum) {
             break;
         }
-        postMessage({
+        post({
             type: "dr_depth",
             depth: depth,
         });
@@ -2343,84 +2697,693 @@ class Finish {
     }
 }
 
+// finish探索用の表。状態はすべて数値で扱う(文字列キーや Cube2 オブジェクトを作らない)。
+const FIN_MOVES = ["F2", "B2", "R2", "L2", "U", "U2", "U'", "D", "D2", "D'"];
+const FIN_CT = FIN_MOVES.map(m => Int32Array.from(Cube2.cornerTable[m]));
+const FIN_E1T = FIN_MOVES.map(m => Int32Array.from(Cube2.edge1Table[m]));
+const FIN_E2T = FIN_MOVES.map(m => Int32Array.from(Cube2.edge2Table[m]));
+const FIN_EPARITY = [
+    0, 1, 1, 0, 0, 1,
+    1, 0, 0, 1, 1, 0,
+    0, 1, 1, 0, 0, 1,
+    1, 0, 0, 1, 1, 0,
+];
+const finKey = (c, e1, e2) => (c*40320+e1)*24+e2;
+
+// 完成状態から finishTableMax 手以内の状態の正確な距離。
 const finishTableMax = 6;
 const finishTable = new Map();
 {
-    const cube = new Cube2();
-
-    finishTable.set(cube.extractFinish(), 0);
-    let P = [cube.extractFinish()];
-
+    finishTable.set(0, 0);
+    let P = [[0, 0, 0]];
     for (let d=1; d<=finishTableMax; d++) {
         const P2 = [];
-
-        for (let finish of P) {
-            cube.unextractFinish(finish);
-
-            for (let m of [
-                "F2",
-                "B2",
-                "R2",
-                "L2",
-                "U", "U2", "U'",
-                "D", "D2", "D'",
-            ]) {
-                cube.move(m);
-
-                const finish2 = cube.extractFinish();
-                if (!finishTable.has(finish2)) {
-                    finishTable.set(finish2, d);
-                    P2.push(finish2);
+        for (let [c, e1, e2] of P) {
+            for (let mi=0; mi<FIN_MOVES.length; mi++) {
+                const c2 = FIN_CT[mi][c], e12 = FIN_E1T[mi][e1], e22 = FIN_E2T[mi][e2];
+                const k = finKey(c2, e12, e22);
+                if (!finishTable.has(k)) {
+                    finishTable.set(k, d);
+                    P2.push([c2, e12, e22]);
                 }
-
-                cube.undo();
             }
         }
-
         P = P2;
     }
-
     console.log("Finish table constructed:", finishTable.size);
 }
 
-const finishCornerTable = new Map();
-{
-    const cube = new Cube2();
-
-    finishCornerTable.set(cube.extractFinishCorner(), 0);
-    let P = [cube.extractFinishCorner()];
-
-    for (let d=1; d<=20; d++) {
+// BFSで距離表を作る。index = encode(状態)、next(状態, mi) で遷移。255 = 未到達。
+function buildDistTable(size, start, next) {
+    const T = new Uint8Array(size).fill(255);
+    T[start] = 0;
+    let P = [start];
+    for (let d=1; P.length>0; d++) {
         const P2 = [];
-
-        for (let finish of P) {
-            cube.unextractFinishCorner(finish);
-
-            for (let m of [
-                "F2",
-                "B2",
-                "R2",
-                "L2",
-                "U", "U2", "U'",
-                "D", "D2", "D'",
-            ]) {
-                cube.move(m);
-
-                const finish2 = cube.extractFinishCorner();
-                if (!finishCornerTable.has(finish2)) {
-                    finishCornerTable.set(finish2, d);
-                    P2.push(finish2);
+        for (let x of P) {
+            for (let mi=0; mi<FIN_MOVES.length; mi++) {
+                const y = next(x, mi);
+                if (T[y]==255) {
+                    T[y] = d;
+                    P2.push(y);
                 }
-
-                cube.undo();
             }
         }
-
         P = P2;
-        //console.log(d, P2.length);
+    }
+    return T;
+}
+
+// コーナー + E層パリティの距離(従来と同じ表)。index = C<<1 | parity。
+const finishCornerTable = buildDistTable(80640, 0, (x, mi) => {
+    const c = FIN_CT[mi][x>>1];
+    const e2 = FIN_E2T[mi][x&1];
+    return c<<1|FIN_EPARITY[e2];
+});
+console.log("Finish corner table constructed");
+
+// エッジ(U/D層8個 × E層4個)の距離。枝刈りを強くするために追加。index = E1*24 + E2。
+const finishEdgeTable = buildDistTable(40320*24, 0, (x, mi) => {
+    const e1 = FIN_E1T[mi][(x/24)|0];
+    const e2 = FIN_E2T[mi][x%24];
+    return e1*24+e2;
+});
+console.log("Finish edge table constructed");
+
+// ===== DR後の解析(HTR / LS / finish) =====
+// DR軸をU/Dに向けた座標(Cube2と同じ番号)で考える。
+//  コーナー: 0=UBL 1=UBR 2=UFL 3=UFR 4=DFL 5=DFR 6=DBL 7=DBR
+//  U/D層エッジ: 0=UB 1=UL 2=UR 3=UF 4=DF 5=DL 6=DR 7=DB (E層エッジは関係しない)
+const PD_HT = {
+    U2: {c: [[2, 1], [3, 0]], e: [[3, 0], [1, 2]]},
+    D2: {c: [[4, 7], [5, 6]], e: [[4, 7], [5, 6]]},
+    R2: {c: [[3, 7], [1, 5]], e: [[2, 6]]},
+    L2: {c: [[2, 6], [0, 4]], e: [[1, 5]]},
+    F2: {c: [[2, 5], [3, 4]], e: [[3, 4]]},
+    B2: {c: [[0, 7], [1, 6]], e: [[0, 7]]},
+};
+// ぺんすけ法の1x3群。RL軸 = R-L方向に並ぶ4本(M層エッジ)、FB軸 = F-B方向に並ぶ4本(S層エッジ)。
+// RL軸の群は R2/L2 でのみ、FB軸の群は F2/B2 でのみ変化する。[コーナー, エッジ, コーナー]
+const PD_FAM = {
+    RL: {strips: [[2, 3, 3], [0, 0, 1], [4, 4, 5], [6, 7, 7]], cost: ["R2", "L2"]},
+    FB: {strips: [[2, 1, 0], [3, 2, 1], [4, 5, 6], [5, 6, 7]], cost: ["F2", "B2"]},
+};
+for (const f of Object.values(PD_FAM)) {
+    f.cs = [];
+    f.es = [];
+    f.strips.forEach(([a, m, b], i) => { f.cs[a] = i; f.cs[b] = i; f.es[m] = i; });
+}
+function pdSwap(a, pairs) {
+    const b = a.slice();
+    for (const [x, y] of pairs) {
+        b[x] = a[y];
+        b[y] = a[x];
+    }
+    return b;
+}
+// バー・ペア・ヘッドライトの数から名前の前半(4B / 2P / HL / 0P など)を決める。
+function pdFeatureName(c, e, f) {
+    let bars = 0, pairs = 0, hl = 0;
+    for (const [a, m, b] of f.strips) {
+        const s = f.es[e[m]];
+        const pa = f.cs[c[a]]==s, pb = f.cs[c[b]]==s;
+        if (pa && pb) {
+            bars++;
+        } else {
+            pairs += pa+pb;
+            if (!pa && !pb && f.cs[c[a]]==f.cs[c[b]]) {
+                hl++;
+            }
+        }
+    }
+    if (bars>0) return bars+"B";
+    if (pairs>0) return pairs+"P";
+    if (hl==4) return "HL";
+    return "0P";
+}
+// キー = Cube2のコーナー番号*40320 + U/D層エッジ番号。値 = {rl, fb, fr}
+let postDRTable = null;
+let pdLSKeys = null;
+function ensurePostDRTables() {
+    if (postDRTable) {
+        return;
+    }
+    const id = [0, 1, 2, 3, 4, 5, 6, 7];
+    const keyOf = s => perm2index8(s.c)*40320+perm2index8(s.e);
+    const apply = (s, m) => ({c: pdSwap(s.c, PD_HT[m].c), e: pdSwap(s.e, PD_HT[m].e)});
+    // HTR(半回転だけ)で届く状態をすべて列挙
+    const states = new Map();
+    const start = {c: id, e: id};
+    states.set(keyOf(start), start);
+    let q = [start];
+    while (q.length>0) {
+        const next = [];
+        for (const s of q) {
+            for (const m in PD_HT) {
+                const t = apply(s, m);
+                const k = keyOf(t);
+                if (!states.has(k)) {
+                    states.set(k, t);
+                    next.push(t);
+                }
+            }
+        }
+        q = next;
+    }
+    // costMoves を1手、それ以外を0手と数えたときの、目標(isGoal)までの最小手数
+    function dist01(isGoal, costMoves) {
+        const dist = new Map();
+        let frontier = [];
+        for (const [k, s] of states) {
+            if (isGoal(s, k)) {
+                dist.set(k, 0);
+                frontier.push(s);
+            }
+        }
+        let d = 0;
+        while (frontier.length>0) {
+            const level = [...frontier];
+            const stack = [...frontier];
+            while (stack.length>0) {
+                const s = stack.pop();
+                for (const m in PD_HT) {
+                    if (costMoves.includes(m)) continue;
+                    const t = apply(s, m);
+                    const k = keyOf(t);
+                    if (!dist.has(k)) {
+                        dist.set(k, d);
+                        stack.push(t);
+                        level.push(t);
+                    }
+                }
+            }
+            const next = [];
+            for (const s of level) {
+                for (const m of costMoves) {
+                    const t = apply(s, m);
+                    const k = keyOf(t);
+                    if (!dist.has(k)) {
+                        dist.set(k, d+1);
+                        next.push(t);
+                    }
+                }
+            }
+            frontier = next;
+            d++;
+        }
+        return dist;
+    }
+    const allBars = f => s => pdFeatureName(s.c, s.e, f)=="4B";
+    const rlDist = dist01(allBars(PD_FAM.RL), PD_FAM.RL.cost);
+    const fbDist = dist01(allBars(PD_FAM.FB), PD_FAM.FB.cost);
+    // FR(DR軸): <R2, L2, F2, B2> で揃う状態(E層エッジは無視)まで、U2/D2 が何回必要か
+    const solvedKey = keyOf(start);
+    const frOrbit = dist01((s, k) => k==solvedKey, ["R2", "L2", "F2", "B2"]);
+    const frGoal = new Set([...frOrbit.entries()].filter(([k, d]) => d==0).map(([k]) => k));
+    const frDist = dist01((s, k) => frGoal.has(k), ["U2", "D2"]);
+
+    postDRTable = new Map();
+    for (const [k, s] of states) {
+        postDRTable.set(k, {
+            rl: pdFeatureName(s.c, s.e, PD_FAM.RL)+rlDist.get(k),
+            fb: pdFeatureName(s.c, s.e, PD_FAM.FB)+fbDist.get(k),
+            fr: frDist.get(k),
+        });
+    }
+    // LS: E層以外が揃っている(センターE2ズレ = U2 D2 の状態も含む)
+    pdLSKeys = new Set([solvedKey, keyOf(apply(apply(start, "U2"), "D2"))]);
+}
+
+function fixAxisMove(axis, m) {
+    const T = {
+        "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
+        "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
+        "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
+    };
+    return T[axis][m[0]]+m.substr(1);
+}
+
+function perm8Parity(index) {
+    const P = index2perm8(index);
+    let p = 0;
+    for (let i=0; i<8; i++) {
+        for (let j=0; j<i; j++) {
+            if (P[j]>P[i]) {
+                p ^= 1;
+            }
+        }
+    }
+    return p;
+}
+
+// ===== HTR → LS → スライスインサート =====
+// LS: half turn だけで、DR軸の中層(E層など)のエッジ以外を揃える(U/D層のずれ = センターのずれは可)。
+let LS_DIST = null;
+function lsDistTable() {
+    if (LS_DIST) return LS_DIST;
+    ensurePostDRTables();
+    const half = ["F2", "B2", "R2", "L2", "U2", "D2"].map(m => FIN_MOVES.indexOf(m));
+    const iU = FIN_MOVES.indexOf("U"), iD = FIN_MOVES.indexOf("D'");
+    const dist = new Map();
+    let q = [];
+    let c = 0, e = 0;
+    for (let k=0; k<4; k++) {
+        const key = c*40320+e;
+        if (!dist.has(key)) { dist.set(key, 0); q.push(key); }
+        c = FIN_CT[iD][FIN_CT[iU][c]];
+        e = FIN_E1T[iD][FIN_E1T[iU][e]];
+    }
+    for (let d=0; q.length>0; d++) {
+        const nq = [];
+        for (const key of q) {
+            const c0 = Math.floor(key/40320), e0 = key%40320;
+            for (const mi of half) {
+                const nk = FIN_CT[mi][c0]*40320+FIN_E1T[mi][e0];
+                if (!dist.has(nk)) { dist.set(nk, d+1); nq.push(nk); }
+            }
+        }
+        q = nq;
+    }
+    LS_DIST = {dist, half};
+    return LS_DIST;
+}
+
+// スライス(E, M, S)を「面の回転 + 持ち替え」に直す表と、持ち替えを後ろへ送るときの面の付け替え
+let INS_TABLES = null;
+function insTables() {
+    if (INS_TABLES) return INS_TABLES;
+    const T = Cube.moveTable;
+    const eq = (a, b) => a.every((v, i) => v==b[i]);
+    const faces = ["U", "D", "F", "B", "R", "L"];
+    const sfx = ["", "'", "2"];
+    const rots = [];
+    for (const r of ["x", "y", "z"]) for (const k of sfx) rots.push(r+k);
+    const pairOf = {E: ["U", "D"], M: ["R", "L"], S: ["F", "B"]};
+    const sliceAs = {};
+    for (const X of ["E", "M", "S"]) {
+        for (const k of sfx) {
+            const sm = X+k;
+            let found = null;
+            for (const a of sfx) for (const b of sfx) for (const r of rots) {
+                if (found) continue;
+                const f1 = pairOf[X][0]+a, f2 = pairOf[X][1]+b;
+                if (eq(Cube.composite([T[f1], T[f2], T[r]]), T[sm])) found = {moves: [f1, f2], rot: r};
+            }
+            sliceAs[sm] = found;
+        }
+    }
+    // 持ち替え r の後ろの面 m を、r の前に出したときの面: r m = m' r
+    const relabel = {};
+    for (const r of rots) {
+        relabel[r] = {};
+        for (const f of faces) {
+            for (const g of faces) {
+                if (eq(Cube.composite([T[r], T[f]]), Cube.composite([T[g], T[r]]))) relabel[r][f] = g;
+            }
+        }
+    }
+    INS_TABLES = {sliceAs, relabel};
+    return INS_TABLES;
+}
+
+// 打ち消し(同じ面の連続、向かい合う面をはさんだ同じ面)を整理
+function simplifyMoves(moves) {
+    const amt = m => m.length==1 ? 1 : (m[1]=="2" ? 2 : 3);
+    const str = (f, a) => a==1 ? f : (a==2 ? f+"2" : f+"'");
+    const opp = {U: "D", D: "U", F: "B", B: "F", R: "L", L: "R"};
+    let list = moves.map(m => ({f: m[0], a: amt(m)}));
+    let changed = true;
+    while (changed) {
+        changed = false;
+        const out = [];
+        for (const x of list) {
+            const n = out.length;
+            if (n>0 && out[n-1].f==x.f) {
+                out[n-1].a = (out[n-1].a+x.a)%4;
+                if (out[n-1].a==0) out.pop();
+                changed = true;
+            } else if (n>1 && out[n-2].f==x.f && out[n-1].f==opp[x.f]) {
+                out[n-2].a = (out[n-2].a+x.a)%4;
+                if (out[n-2].a==0) out.splice(n-2, 1);
+                changed = true;
+            } else {
+                out.push({...x});
+            }
+        }
+        list = out;
+    }
+    return list.map(x => str(x.f, x.a));
+}
+
+function lsAndInsertion(scramble, dr, mode, htrMoves, cH, eH) {
+    const L = lsDistTable();
+    let key = cH*40320+eH;
+    if (!L.dist.has(key)) return null;
+    // LS(最短の half turn)
+    const lsFixed = [];
+    while (L.dist.get(key)>0) {
+        const d = L.dist.get(key);
+        const c0 = Math.floor(key/40320), e0 = key%40320;
+        let moved = false;
+        for (const mi of L.half) {
+            const nk = FIN_CT[mi][c0]*40320+FIN_E1T[mi][e0];
+            if (L.dist.get(nk)==d-1) { lsFixed.push(FIN_MOVES[mi]); key = nk; moved = true; break; }
+        }
+        if (!moved) return null;
+    }
+    const axis = dr.axis;
+    const lsMoves = lsFixed.map(m => XD_UNFIX[axis][m[0]]+m.substr(1));
+    const eo = dr.rzp.eo, rzp = dr.rzp;
+    const N = [...eo.normal, ...rzp.normal, ...dr.normal, ...(mode=="normal" ? htrMoves : []), ...lsMoves];
+    const I = [...eo.inverse, ...rzp.inverse, ...dr.inverse, ...(mode=="inverse" ? htrMoves : [])];
+    const skeleton = [...N, ...reverse(I)];
+
+    // スライスインサート(最大2か所)
+    const T = Cube.moveTable;
+    const n = skeleton.length;
+    const apply = (C, t) => t.map(k => C[k]);
+    const solved = C => {
+        for (let f=0; f<6; f++) for (let k=1; k<9; k++) if (C[f*9+k]!=C[f*9]) return false;
+        return true;
+    };
+    const start = new Cube();
+    for (const m of scramble) start.move(m);
+    const P = [start.C.slice()];
+    for (const m of skeleton) P.push(apply(P[P.length-1], T[m]));
+    const ident = [...Array(54).keys()];
+    const S = new Array(n+1);
+    S[n] = ident;
+    for (let i=n-1; i>=0; i--) S[i] = Cube.composite([T[skeleton[i]], S[i+1]]);
+    const X = {"U/D": "E", "F/B": "S", "R/L": "M"}[axis];
+    const sm = [X, X+"'", X+"2"];
+    const cands = [];
+    if (solved(P[n])) cands.push([]);
+    for (let i=0; i<=n; i++) {
+        for (const a of sm) {
+            const Q0 = apply(P[i], T[a]);
+            if (solved(apply(Q0, S[i]))) cands.push([{pos: i, move: a}]);
+            let Q = Q0;
+            for (let j=i; j<=n; j++) {
+                if (j>i || true) {
+                    for (const b of sm) {
+                        if (j==i) continue;
+                        if (solved(apply(apply(Q, T[b]), S[j]))) cands.push([{pos: i, move: a}, {pos: j, move: b}]);
+                    }
+                }
+                if (j<n) Q = apply(Q, T[skeleton[j]]);
+            }
+        }
+    }
+    if (cands.length==0) {
+        return {lsMoves, skeleton, insert: null, solution: null};
+    }
+    // 面の回転に直して打ち消しを整理し、最も短いものを選ぶ
+    const IT = insTables();
+    const expand = ins => {
+        let list = skeleton.map(m => ({m}));
+        // 後ろのインサートから順に、持ち替えを末尾へ送る
+        const sorted = [...ins].sort((a, b) => b.pos-a.pos);
+        for (const x of sorted) {
+            const sa = IT.sliceAs[x.move];
+            const rel = IT.relabel[sa.rot];
+            const after = list.slice(x.pos).map(o => ({m: rel[o.m[0]]+o.m.substr(1)}));
+            list = [...list.slice(0, x.pos), ...sa.moves.map(m => ({m})), ...after];
+        }
+        return simplifyMoves(list.map(o => o.m));
+    };
+    let best = null;
+    for (const ins of cands) {
+        const sol = expand(ins);
+        if (!best || sol.length<best.solution.length) best = {insert: ins, solution: sol};
+    }
+    return {lsMoves, skeleton, insert: markInsertions(best.insert), solution: best.solution};
+}
+
+// 同じスライスには同じ記号(*, %, #)を付ける
+function markInsertions(ins) {
+    const marks = ["*", "%", "#", "&"];
+    const used = [];
+    return ins.slice().sort((a, b) => a.pos-b.pos).map(x => {
+        if (!used.includes(x.move)) used.push(x.move);
+        return {pos: x.pos, move: x.move, mark: marks[used.indexOf(x.move)]};
+    });
+}
+
+// スケルトンにスライスを入れ、面の回転に直して打ち消しを整理した解
+function expandInsertions(skeleton, ins) {
+    const IT = insTables();
+    let list = skeleton.slice();
+    for (const x of [...ins].sort((a, b) => b.pos-a.pos)) {
+        const sa = IT.sliceAs[x.move];
+        const rel = IT.relabel[sa.rot];
+        const after = list.slice(x.pos).map(m => rel[m[0]]+m.substr(1));
+        list = [...list.slice(0, x.pos), ...sa.moves, ...after];
+    }
+    return simplifyMoves(list);
+}
+
+function isSolvedBy(scramble, moves) {
+    const c = new Cube();
+    for (const m of scramble) c.move(m);
+    for (const m of moves) c.move(m);
+    for (let f=0; f<6; f++) for (let k=1; k<9; k++) if (c.C[f*9+k]!=c.C[f*9]) return false;
+    return true;
+}
+
+// 最適な finish の LS 部分にある「向かい合う面の四分の一回転の組」(U D' など)を
+// スライス + 持ち替えに直して、スケルトンとインサートを作る(解は最適な finish と同じ手順になる)。
+function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
+    const T = Cube.moveTable;
+    const IT = insTables();
+    const eq = (a, b) => a.every((v, i) => v==b[i]);
+    const eo = dr.rzp.eo, rzp = dr.rzp;
+    const X = {"U/D": "E", "F/B": "S", "R/L": "M"}[dr.axis];
+    const rots = [];
+    for (const r of ["x", "y", "z"]) for (const k of ["", "'", "2"]) rots.push(r+k);
+    const lsSet = new Set(lsIdx);
+    let map = {U: "U", D: "D", F: "F", B: "B", R: "R", L: "L"};
+    const rl = m => map[m[0]]+m.substr(1);
+    const skeleton = [...eo.normal, ...rzp.normal, ...dr.normal];
+    const insert = [], lsMoves = [];
+    const n = finishNormal.length;
+    for (let i=0; i<n; i++) {
+        if (lsSet.has(i) && lsSet.has(i+1) && slicePair[i] && slicePair[i+1]) {
+            const a = rl(finishNormal[i]), b = rl(finishNormal[i+1]);
+            const target = Cube.composite([T[a], T[b]]);
+            let found = null;
+            for (const sm of [X, X+"'", X+"2"]) for (const r of rots) for (const h of [null, a[0]+"2", b[0]+"2"]) {
+                if (found) continue;
+                const seq = [T[sm], T[r]];
+                if (h) seq.push(T[h]);
+                if (eq(Cube.composite(seq), target)) found = {sm, r, h};
+            }
+            if (!found) return null;
+            insert.push({pos: skeleton.length, move: found.sm});
+            // 持ち替え r を後ろへ送る: r h = h' r
+            if (found.h) {
+                const h2 = IT.relabel[found.r][found.h[0]]+"2";
+                skeleton.push(h2);
+                lsMoves.push(h2);
+            }
+            const next = {};
+            for (const f of Object.keys(map)) next[f] = IT.relabel[found.r][map[f]];
+            map = next;
+            i++;
+            continue;
+        }
+        const m = rl(finishNormal[i]);
+        skeleton.push(m);
+        if (lsSet.has(i)) lsMoves.push(m);
+    }
+    for (const m of reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])) skeleton.push(rl(m));
+    const solution = expandInsertions(skeleton, insert);
+    if (!isSolvedBy(scramble, solution)) return null;
+    return {lsMoves, skeleton, insert: markInsertions(insert), solution};
+}
+
+// finish を「HTR」と「LS→finish」に分け、HTR subset の変化と、HTR完成時の FR・ぺんすけ法のケースを求める。
+//  ・DR軸の向かい合う2面を続けて四分の一回転する組(例: R' L')はスライスインサートとみなし、HTRの手には数えない。
+//  ・HTR は「最初の qt」〜「最後の qt」。その前と後の half turn の数を比べ、多いほうを LS→finish にする。
+//      後ろが多い(同数含む): HTR = 先頭〜最後の qt (normal)、LS→finish = その後 (normal)
+//      前が多い           : HTR = 最初の qt〜最後 を inverse で、LS→finish = 最初の qt より前 (normal)
+function analyzeFinish(scramble, dr, finishNormal) {
+    ensurePostDRTables();
+    const axis = dr.axis;
+    const rzp = dr.rzp, eo = rzp.eo;
+    const seq = [
+        ...reverse(dr.inverse), ...reverse(rzp.inverse), ...reverse(eo.inverse),
+        ...scramble, ...eo.normal, ...rzp.normal, ...dr.normal,
+    ].map(m => fixAxisMove(axis, m));
+    const fixed = finishNormal.map(m => fixAxisMove(axis, m));
+    const n = fixed.length;
+    const isQT = m => m[1]!="2";
+
+    // スライスインサートの組
+    const slicePair = new Array(n).fill(false);
+    for (let i=0; i+1<n; i++) {
+        if (isQT(fixed[i]) && isQT(fixed[i+1]) && fixed[i][0]!=fixed[i+1][0] && !slicePair[i]) {
+            slicePair[i] = slicePair[i+1] = true;
+            i++;
+        }
+    }
+    const realQT = [];
+    for (let i=0; i<n; i++) {
+        if (isQT(fixed[i]) && !slicePair[i]) {
+            realQT.push(i);
+        }
+    }
+    const halfCount = (from, to) => fixed.slice(from, to).filter(m => !isQT(m)).length;
+
+    let mode = "normal";
+    let htrIdx = [], lsIdx = [];
+    if (realQT.length==0) {
+        lsIdx = [...Array(n).keys()];
+    } else {
+        const f = realQT[0], l = realQT[realQT.length-1];
+        if (halfCount(l+1, n) >= halfCount(0, f)) {
+            htrIdx = [...Array(l+1).keys()];
+            lsIdx = [...Array(n-l-1).keys()].map(i => i+l+1);
+        } else {
+            mode = "inverse";
+            htrIdx = [...Array(n-f).keys()].map(i => i+f);
+            lsIdx = [...Array(f).keys()];
+        }
     }
 
-    console.log("Finish corner table constructed:", finishCornerTable.size);
+    // HTRの手(書く側の向き)。inverse は「元の手の逆を逆順」。
+    const htrFixed = mode=="normal" ? htrIdx.map(i => fixed[i]) : reverse(htrIdx.map(i => fixed[i]));
+    const htrMoves = mode=="normal" ? htrIdx.map(i => finishNormal[i]) : reverse(htrIdx.map(i => finishNormal[i]));
+    const htrSlice = mode=="normal" ? htrIdx.map(i => slicePair[i]) : htrIdx.map(i => slicePair[i]).reverse();
+
+    // HTR subset の変化: 最初と、qt(スライスインサートの組は1まとまり)のたびに記録。
+    const cube = new Cube();
+    if (mode=="normal") {
+        for (const m of seq) cube.move(m);
+    } else {
+        for (const m of reverse(seq)) cube.move(m);
+    }
+    const htrSteps = [{move: null, subset: cube.hyperParity("U/D")[1]}];
+    for (let k=0; k<htrFixed.length; k++) {
+        cube.move(htrFixed[k]);
+        if (!isQT(htrFixed[k])) {
+            continue;
+        }
+        if (htrSlice[k]) {
+            if (k+1<htrFixed.length && htrSlice[k+1]) {
+                k++;
+                cube.move(htrFixed[k]);
+                htrSteps.push({move: htrMoves[k-1]+" "+htrMoves[k], slice: true, subset: cube.hyperParity("U/D")[1]});
+            }
+            continue;
+        }
+        htrSteps.push({move: htrMoves[k], subset: cube.hyperParity("U/D")[1]});
+    }
+
+    // HTR完成時の状態 = LS→finish の手で揃う状態 = (LS→finish の手)の逆を完成状態に施したもの。
+    const lsFixed = lsIdx.map(i => fixed[i]);
+    let c = 0, e1 = 0;
+    for (const m of reverse(lsFixed)) {
+        const mi = FIN_MOVES.indexOf(m);
+        c = FIN_CT[mi][c];
+        e1 = FIN_E1T[mi][e1];
+    }
+    const cHTR = c, eHTR = e1;
+    // スライス(E)のずれは U D' の回転と同じなので、4通りの代表で調べる。
+    const iU = FIN_MOVES.indexOf("U"), iD = FIN_MOVES.indexOf("D'");
+    let best = null;
+    for (let k=0; k<4; k++) {
+        const info = postDRTable.get(c*40320+e1);
+        if (info) {
+            if (!best) {
+                best = {k, info, fr: info.fr};
+            }
+            best.fr = Math.min(best.fr, info.fr);
+        }
+        c = FIN_CT[iD][FIN_CT[iU][c]];
+        e1 = FIN_E1T[iD][FIN_E1T[iU][e1]];
+    }
+
+    // U/D に向けた座標での RL / FB を、元の向きの軸名に戻す(スライスが90°ずれている時は入れ替わる)。
+    const unfix = {
+        "U/D": {"F": "F", "R": "R"},
+        "F/B": {"F": "D", "R": "R"},
+        "R/L": {"F": "F", "R": "D"},
+    }[axis];
+    const axisName = f => ({"U": "UD", "D": "UD", "F": "FB", "B": "FB", "R": "RL", "L": "RL"})[f];
+    let fam = [{axis: axisName(unfix["R"]), name: best ? best.info.rl : "?"}, {axis: axisName(unfix["F"]), name: best ? best.info.fb : "?"}];
+    if (best && best.k%2==1) {
+        fam = [{axis: fam[0].axis, name: best.info.fb}, {axis: fam[1].axis, name: best.info.rl}];
+    }
+    const slices = best ? +best.info.rl.slice(-1) + +best.info.fb.slice(-1) : null;
+
+    // HTR → LS(half turn だけで E層以外を揃える)→ スケルトンにスライスをインサート
+    //  候補1: HTR から最短の half turn で LS → スライスを2か所までインサート
+    //  候補2: 最適な finish の LS 部分のスライスの組をインサートとして書き直したもの
+    //  解の短い方(同じならインサートの少ない方、さらに同じなら候補1)を使う。
+    let lsx = null;
+    try {
+        const a = lsAndInsertion(scramble, dr, mode, htrMoves, cHTR, eHTR);
+        const lsIdxOrdered = lsIdx;
+        const b = lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdxOrdered);
+        const ok = x => x && x.insert && x.solution;
+        if (ok(a) && ok(b)) {
+            const ka = [a.solution.length, a.insert.length], kb = [b.solution.length, b.insert.length];
+            lsx = (kb[0]<ka[0] || (kb[0]==ka[0] && kb[1]<ka[1])) ? b : a;
+        } else {
+            lsx = ok(a) ? a : (ok(b) ? b : a);
+        }
+    } catch (err) {
+        lsx = null;
+    }
+
+    return {
+        lsx,
+        mode,
+        htr: {moves: htrMoves, slice: htrSlice, idx: htrIdx},
+        ls: {moves: lsIdx.map(i => finishNormal[i]), slice: lsIdx.map(i => slicePair[i]), idx: lsIdx},
+        htrSteps,
+        fr: best ? best.fr : null,
+        pensuke: {a: fam[0], b: fam[1], slices},
+    };
+}
+
+// 表示と同じ数え方の手数: HTR 完成まで / LS(スケルトン)/ 解全体
+function routeMoveTotals(finish, dr) {
+    const rzp = dr.rzp, eo = rzp.eo;
+    const pre = dr.moves+rzp.moves+eo.moves;
+    const st = finish.stages;
+    const x = st && st.lsx;
+    const fin = x && x.insert && x.solution ? x.solution.length
+        : simplifyMoves([...eo.normal, ...rzp.normal, ...dr.normal, ...finish.normal, ...reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])]).length;
+    if (!st) return {htr: null, ls: null, fin};
+    const n = finish.normal.length;
+    let diff = 0;
+    if (st.cancelFirst && st.htr.idx.includes(0)) diff--;
+    if (st.cancelLast && st.htr.idx.includes(n-1)) diff--;
+    const htr = pre+st.htr.moves.length+diff;
+    let ls = fin;
+    if (x && x.insert) {
+        const cuts = [...x.insert.map(i => i.pos), x.skeleton.length];
+        let prev = 0;
+        ls = 0;
+        for (const c of cuts) {
+            ls += simplifyMoves(x.skeleton.slice(prev, c)).length;
+            prev = c;
+        }
+    }
+    return {htr, ls, fin};
+}
+function moveFilterActive(f) {
+    return !!f && (f.htr>0 || f.ls>0 || f.fin>0);
+}
+function passMoveFilter(finish, dr, f) {
+    if (!moveFilterActive(f)) return true;
+    if (!finish) return false;
+    const t = routeMoveTotals(finish, dr);
+    if (f.fin>0 && t.fin>f.fin) return false;
+    if (f.ls>0 && t.ls!==null && t.ls>f.ls) return false;
+    if (f.htr>0 && t.htr!==null && t.htr>f.htr) return false;
+    return true;
 }
 
 function searchFinish(scramble, dr, maxDepth) {
@@ -2465,12 +3428,13 @@ function searchFinish(scramble, dr, maxDepth) {
         inverse.push(fixAxis(dr.axis, m));
     }
 
-    let cube;
+    // 最初の1手で回せない面(前のステップの最後と同じ面)。
+    const firstBanFace = normal.length>0 ? normal[normal.length-1][0] : "";
     const moves = [];
 
-    function f(depth, maxDepth, first, last) {
+    function f(c, e1, e2, depth, maxDepth, first, last) {
         if (depth==maxDepth) {
-            if (cube.isSolved()) {
+            if (c==0 && e1==0 && e2==0) {
                 const normal = [];
                 if (first!="") {
                     normal.push(first);
@@ -2484,22 +3448,24 @@ function searchFinish(scramble, dr, maxDepth) {
             return false;
         }
 
-        const finish = cube.extractFinish();
-        const corner = cube.extractFinishCorner();
-        const h1 = finishTable.has(finish) ? finishTable.get(finish) : finishTableMax+1;
-        const h2 = finishCornerTable.get(corner);
-        if (depth+Math.max(h1, h2)>maxDepth) {
+        let h = finishTable.get(finKey(c, e1, e2));
+        if (h===undefined) {
+            h = finishTableMax+1;
+        }
+        const h2 = finishCornerTable[c<<1|FIN_EPARITY[e2]];
+        if (h2!=255 && h2>h) {
+            h = h2;
+        }
+        const h3 = finishEdgeTable[e1*24+e2];
+        if (h3!=255 && h3>h) {
+            h = h3;
+        }
+        if (depth+h>maxDepth) {
             return false;
         }
 
-        for (let m of [
-            "F2",
-            "B2",
-            "R2",
-            "L2",
-            "U", "U2", "U'",
-            "D", "D2", "D'",
-        ]) {
+        for (let mi=0; mi<FIN_MOVES.length; mi++) {
+            const m = FIN_MOVES[mi];
             if (moves.length>0) {
                 const last = moves[moves.length-1];
                 if (m[0]==last[0] ||
@@ -2510,17 +3476,13 @@ function searchFinish(scramble, dr, maxDepth) {
                 }
             } else {
                 // 前のステップについては、同じ面の動きだけはしない。
-                if (normal.length>0 && m[0]==normal[normal.length-1][0]) {
+                if (m[0]==firstBanFace) {
                     continue;
                 }
             }
 
-            cube.move(m);
             moves.push(m);
-
-            const res = f(depth+1, maxDepth, first, last);
-
-            cube.undo();
+            const res = f(FIN_CT[mi][c], FIN_E1T[mi][e1], FIN_E2T[mi][e2], depth+1, maxDepth, first, last);
             moves.pop();
 
             if (res) {
@@ -2530,53 +3492,49 @@ function searchFinish(scramble, dr, maxDepth) {
         return false;
     }
 
-    for (let depth=0; depth<=maxDepth; depth++) {
-        for (let revN=0; revN<2; revN++) {
-            if (revN==1 && normal.length==0) {
+    // 開始状態は (depth, revN, revI) によらず first/last の付け方だけで決まるので、先に作っておく。
+    const starts = new Map();
+    for (let revN=0; revN<2; revN++) {
+        if (revN==1 && normal.length==0) {
+            continue;
+        }
+        const first = revN==1 ? normal[normal.length-1][0]+"2" : "";
+        for (let revI=0; revI<2; revI++) {
+            if (revI==1 && inverse.length==0) {
                 continue;
             }
+            const last = revI==1 ? inverse[inverse.length-1][0]+"2" : "";
 
-            let first = "";
-            if (revN==1) {
-                first = normal[normal.length-1][0]+"2";
+            const cubeTemp = new Cube();
+            if (last!="") {
+                cubeTemp.move(last);
             }
+            for (let m of reverse(inverse)) {
+                cubeTemp.move(m);
+            }
+            for (let m of scramble) {
+                cubeTemp.move(fixAxis(dr.axis, m));
+            }
+            for (let m of normal) {
+                cubeTemp.move(m);
+            }
+            if (first!="") {
+                cubeTemp.move(first);
+            }
+            starts.set(revN*2+revI, {first, last, cube: new Cube2(cubeTemp)});
+        }
+    }
 
+    for (let depth=0; depth<=maxDepth; depth++) {
+        for (let revN=0; revN<2; revN++) {
             for (let revI=0; revI<2; revI++) {
-                if (revI==1 && inverse.length==0) {
+                const st = starts.get(revN*2+revI);
+                if (!st) {
                     continue;
                 }
-
-                let last = "";
-                if (revI==1) {
-                    last = inverse[inverse.length-1][0]+"2";
-                }
-
-                const cubeTemp = new Cube();
-                if (last!="") {
-                    cubeTemp.move(last);
-                }
-                for (let m of reverse(inverse)) {
-                    cubeTemp.move(m);
-                }
-                for (let m of scramble) {
-                    cubeTemp.move(fixAxis(dr.axis, m));
-                }
-                for (let m of normal) {
-                    cubeTemp.move(m);
-                }
-                if (first!="") {
-                    cubeTemp.move(first);
-                }
-
-                cube = new Cube2(cubeTemp);
-
-                const res = f(0, depth, first, last);
+                const res = f(st.cube.C, st.cube.E1, st.cube.E2, 0, depth, st.first, st.last);
                 if (res) {
                     return res;
-                }
-
-                if (revN==1) {
-                    moves.pop();
                 }
             }
         }
@@ -2614,26 +3572,1342 @@ if (standalone) {
     console.log(finish);
 }
 
+// ===== DR-fe / wrong-axis DR / pseudo DR (EDH以外のルート) =====
+//
+// 流れ: sEO (Slice EO) → DR-Xs → DR(スライス修正) → (以降は通常と同じ finish)
+//
+//  sEO(e, c)  : 色 c (例: U/D色) を持たない4本のエッジ(= c軸のスライスエッジ)が、軸 e のEOで
+//               すべて Good(sEO) またはすべて Bad(misoriented sEO)。他の8本は無視。
+//               e ≠ c なら DR-fe、e = c なら wrong-axis (EO軸とDR軸が同じ)。
+//  DR-Xs      : センターを無視すると、ある物理軸 P について DR になっている状態。
+//               ・c色のコーナーステッカーがすべて P の面にある
+//               ・c色を持たない4本のエッジが P の中層にある
+//               ・c色エッジのうち c色ステッカーが P の面にないもの = fe (flipped edge)
+//               X = DR にするために必要なスライス(R L' のような向かい合う面の組)の最小数
+//                 P = c 軸: fe = 0 なら DR(0s)、それ以外は 2s (8fe は pseudo DR)
+//                 P ≠ c 軸: fe = 4 なら 1s、それ以外は 2s
+//  stage 2 は sEO を保つ手だけを使い、DR-Xs になった所で止める(EDHで EO を保つ手を使うのと同じ)。
+//  stage 3 は全18手で、DR-Xs から本当の DR(c軸) までの最短手順を探す。
+
+const XD_MOVES = ["U", "U2", "U'", "D", "D2", "D'", "F", "F2", "F'", "B", "B2", "B'", "R", "R2", "R'", "L", "L2", "L'"];
+const XD_FACES = "UDFBRL";
+const XD_AXIS_COLORS = {"U/D": "UD", "F/B": "FB", "R/L": "RL"};
+const XD_AXES = ["U/D", "F/B", "R/L"];
+const XD_FACE_AXIS = {U: "U/D", D: "U/D", F: "F/B", B: "F/B", R: "R/L", L: "R/L"};
+// 各軸の中層にあるエッジ位置 (Cube.EDGE_STICKERS の番号)
+//  0 UB, 1 UL, 2 UR, 3 UF, 4 BL, 5 FL, 6 FR, 7 BR, 8 DL, 9 DF, 10 DR, 11 DB
+const XD_SLICE_POS = {"U/D": [4, 5, 6, 7], "F/B": [1, 2, 8, 10], "R/L": [0, 3, 9, 11]};
+
+let XD = null;
+
+function xdInit() {
+    if (XD) {
+        return XD;
+    }
+    const CS = Cube.CORNER_STICKERS, ES = Cube.EDGE_STICKERS;
+    const faceOf = f => "ULFRBD"[f/9|0];
+    // DEST[m][f] = 手 m の後、ステッカー f が移る位置
+    const DEST = XD_MOVES.map(m => {
+        const T = Cube.moveTable[m];
+        const d = new Int8Array(54);
+        for (let i=0; i<54; i++) d[T[i]] = i;
+        return d;
+    });
+    const corOf = new Int8Array(54).fill(-1), corK = new Int8Array(54);
+    CS.forEach((c, i) => c.forEach((f, k) => { corOf[f] = i; corK[f] = k; }));
+    const edgOf = new Int8Array(54).fill(-1), edgK = new Int8Array(54);
+    ES.forEach((e, i) => e.forEach((f, k) => { edgOf[f] = i; edgK[f] = k; }));
+
+    // --- コーナー: c色ステッカーの位置(各位置で何番目のステッカーか)。8桁の3進数 → 番号
+    const twVec = v => { let x = 0; for (let i=7; i>=0; i--) x = x*3+v[i]; return x; };
+    const twTarget = {};
+    for (const P of XD_AXES) {
+        twTarget[P] = twVec(CS.map(c => c.findIndex(f => XD_AXIS_COLORS[P].includes(faceOf(f)))));
+    }
+    const twIndex = new Int16Array(6561).fill(-1);
+    const twList = [];
+    const twNext = (x, mi) => {
+        const v = [];
+        for (let i=0; i<8; i++) { v.push(x%3); x = x/3|0; }
+        const n = new Array(8);
+        for (let i=0; i<8; i++) {
+            const g = DEST[mi][CS[i][v[i]]];
+            n[corOf[g]] = corK[g];
+        }
+        return twVec(n);
+    };
+    {
+        const q = [twTarget["U/D"]];
+        twIndex[q[0]] = 0;
+        twList.push(q[0]);
+        for (let h=0; h<q.length; h++) {
+            for (let mi=0; mi<18; mi++) {
+                const y = twNext(q[h], mi);
+                if (twIndex[y]<0) {
+                    twIndex[y] = twList.length;
+                    twList.push(y);
+                    q.push(y);
+                }
+            }
+        }
+    }
+    const NT = twList.length; // 2187
+    const twMove = new Int16Array(NT*18);
+    for (let t=0; t<NT; t++) {
+        for (let mi=0; mi<18; mi++) {
+            twMove[t*18+mi] = twIndex[twNext(twList[t], mi)];
+        }
+    }
+    const twT = {};
+    for (const P of XD_AXES) twT[P] = twIndex[twTarget[P]];
+
+    // --- スライスエッジ(c色を持たない4本)の位置: 12ビット中4ビット → 番号(495)
+    const cbIndex = new Int16Array(4096).fill(-1);
+    const cbList = [];
+    for (let x=0; x<4096; x++) {
+        let b = 0;
+        for (let i=0; i<12; i++) if (x>>i&1) b++;
+        if (b==4) { cbIndex[x] = cbList.length; cbList.push(x); }
+    }
+    const NC = cbList.length; // 495
+    const edgDestPos = XD_MOVES.map((m, mi) => ES.map(e => edgOf[DEST[mi][e[0]]]));
+    const cbMove = new Int16Array(NC*18);
+    for (let c=0; c<NC; c++) {
+        for (let mi=0; mi<18; mi++) {
+            let y = 0;
+            for (let i=0; i<12; i++) if (cbList[c]>>i&1) y |= 1<<edgDestPos[mi][i];
+            cbMove[c*18+mi] = cbIndex[y];
+        }
+    }
+    const cbT = {};
+    for (const P of XD_AXES) cbT[P] = cbIndex[XD_SLICE_POS[P].reduce((a, i) => a|1<<i, 0)];
+
+    // --- エッジの向き: 各位置で「基準ステッカー」が何番目のステッカーにあるか (12ビット)
+    const wMove = new Int16Array(4096*18);
+    for (let x=0; x<4096; x++) {
+        for (let mi=0; mi<18; mi++) {
+            let y = 0;
+            for (let i=0; i<12; i++) {
+                const g = DEST[mi][ES[i][x>>i&1]];
+                if (edgK[g]) y |= 1<<edgOf[g];
+            }
+            wMove[x*18+mi] = y;
+        }
+    }
+    // 軸 e の EO: 主軸 B (e=F/B,R/L なら U/D、e=U/D なら F/B)。
+    //  位置の基準面 = B の面があればそれ、なければ e の面。ピースの基準色 = B色があればそれ、なければ e色。
+    const eoMain = {"F/B": "UD", "R/L": "UD", "U/D": "FB"};
+    const eoPrimary = {};   // 位置ごとの基準面のステッカー番号(0/1)
+    for (const e of XD_AXES) {
+        eoPrimary[e] = ES.map(p => {
+            const k = p.findIndex(f => eoMain[e].includes(faceOf(f)));
+            return k>=0 ? k : p.findIndex(f => XD_AXIS_COLORS[e].includes(faceOf(f)));
+        });
+    }
+    const eoGood = {};      // w → Good な位置のビット
+    for (const e of XD_AXES) {
+        const g = new Int16Array(4096);
+        for (let x=0; x<4096; x++) {
+            let y = 0;
+            for (let i=0; i<12; i++) if ((x>>i&1)==eoPrimary[e][i]) y |= 1<<i;
+            g[x] = y;
+        }
+        eoGood[e] = g;
+    }
+    const wAllGood = {};
+    for (const e of XD_AXES) wAllGood[e] = eoPrimary[e].reduce((a, k, i) => a|k<<i, 0);
+
+    // --- 枝刈り表
+    function bfs(n1, n2, move1, move2, start) {
+        const dist = new Int8Array(n1*n2).fill(-1);
+        const q = new Int32Array(n1*n2);
+        let head = 0, tail = 0;
+        dist[start] = 0;
+        q[tail++] = start;
+        while (head<tail) {
+            const s = q[head++];
+            const a = s/n2|0, b = s%n2, d = dist[s]+1;
+            for (let mi=0; mi<18; mi++) {
+                const t = move1[a*18+mi]*n2+move2[b*18+mi];
+                if (dist[t]<0) {
+                    dist[t] = d;
+                    q[tail++] = t;
+                }
+            }
+        }
+        return dist;
+    }
+    const prTw = {}, prEO = {};
+    for (const P of XD_AXES) {
+        prTw[P] = bfs(NT, NC, twMove, cbMove, twT[P]*NC+cbT[P]);
+    }
+    // 本当の DR(c軸) の EO 条件: c軸と直交する軸の EO(c=U/D なら F/B)
+    const drEOAxis = {"U/D": "F/B", "F/B": "U/D", "R/L": "U/D"};
+    for (const c of XD_AXES) {
+        prEO[c] = bfs(4096, NC, wMove, cbMove, wAllGood[drEOAxis[c]]*NC+cbT[c]);
+    }
+
+    // 盤面(ステッカー)から座標を読む
+    function readTw(C, c) {
+        const cols = XD_AXIS_COLORS[c];
+        return twIndex[twVec(CS.map(p => p.findIndex(f => cols.includes(C[f]))))];
+    }
+    function readCb(C, c) {
+        const cols = XD_AXIS_COLORS[c];
+        let x = 0;
+        ES.forEach((p, i) => { if (!cols.includes(C[p[0]]) && !cols.includes(C[p[1]])) x |= 1<<i; });
+        return cbIndex[x];
+    }
+    function readW(C, e) {
+        const main = eoMain[e], ax = XD_AXIS_COLORS[e];
+        let x = 0;
+        ES.forEach((p, i) => {
+            const a = C[p[0]], b = C[p[1]];
+            let k;
+            if (main.includes(a)) k = 0;
+            else if (main.includes(b)) k = 1;
+            else k = ax.includes(a) ? 0 : 1;
+            if (k) x |= 1<<i;
+        });
+        return x;
+    }
+    // fe: c色エッジのうち、c色ステッカーが P の面にない本数
+    function countFE(C, c, P) {
+        const cols = XD_AXIS_COLORS[c], pf = XD_AXIS_COLORS[P];
+        let n = 0;
+        for (const p of ES) {
+            for (const f of p) {
+                if (cols.includes(C[f]) && !pf.includes(faceOf(f))) n++;
+            }
+        }
+        return n;
+    }
+    const cbMask = Int16Array.from(cbList);
+
+    // RZP-Xs の DRM 用: twist ごとの「P面にc色がないコーナー」の数、P の中層のビット
+    const bcTab = {}, sliceMask = {};
+    for (const P of XD_AXES) {
+        const tv = []; let x = twTarget[P];
+        for (let i=0; i<8; i++) { tv.push(x%3); x = x/3|0; }
+        const tab = new Int8Array(NT);
+        for (let t=0; t<NT; t++) {
+            let y = twList[t], n = 0;
+            for (let i=0; i<8; i++) { if (y%3!=tv[i]) n++; y = y/3|0; }
+            tab[t] = n;
+        }
+        bcTab[P] = tab;
+        sliceMask[P] = XD_SLICE_POS[P].reduce((a, i) => a|1<<i, 0);
+    }
+
+    XD = {NT, NC, twMove, cbMove, wMove, twT, cbT, eoGood, wAllGood, prTw, prEO, drEOAxis, bcTab, sliceMask,
+        readTw, readCb, readW, countFE, cbMask};
+    return XD;
+}
+
+function popcount12(x) {
+    let n = 0;
+    for (; x; x &= x-1) n++;
+    return n;
+}
+
+// 手順の中の「向かい合う2面を続けて四分の一回転する組」(= スライス + 持ち替え)の数
+function xdPairCount(moves) {
+    let n = 0;
+    for (let i=0; i+1<moves.length; i++) {
+        const a = moves[i], b = moves[i+1];
+        if (a[1]!="2" && b[1]!="2" && a[0]!=b[0] && XD_FACE_AXIS[a[0]]==XD_FACE_AXIS[b[0]]) {
+            n++;
+            i++;
+        }
+    }
+    return n;
+}
+
+// 同じ面の連続、向かい合う面の逆順(D の後の U など)を禁止
+function xdAllowed(mi, lastFace) {
+    const f = mi/3|0;
+    if (lastFace<0) return true;
+    if (f==lastFace) return false;
+    if ((f>>1)==(lastFace>>1) && f<lastFace) return false;
+    return true;
+}
+
+function searchXDR(scramble, opt, eos = []) {
+    const X = xdInit();
+    const sides = opt.niss=="both" ? ["normal", "inverse"] : [opt.niss];
+    const results = [];
+    const seen = new Set();
+    const t0 = Date.now();
+    let nodes = 0, timedOut = false;
+    // 途中までのルート(EDH のツリーと同じように表示する)
+    const seos = [];        // 探した sEO
+    const partials = [];    // DR-Xs まで(スライス修正で DR にできなかった)
+    // DR-Xs まで止まりのルートも、設定した種類のどれかになりうるものだけ
+    const partialTypeOK = (e, c) => e==c ? (opt.types.wrong || opt.types.pseudo) : (opt.types.fe || opt.types.pseudo || opt.types.eofree);
+
+    for (const side of sides) {
+        const base = side=="normal" ? [...scramble] : reverse(scramble);
+        const startCube = new Cube();
+        for (const m of base) startCube.move(m);
+
+        // ---- stage 1: sEO を列挙(短い順、同じ組み合わせが手前で成立していれば除く)
+        const starts = [];
+        const combos = [];
+        for (const c of XD_AXES) {
+            for (const e of XD_AXES) {
+                const wrong = e==c;
+                if (wrong && !opt.types.wrong && !opt.types.pseudo) continue;
+                if (!wrong && !opt.types.fe && !opt.types.pseudo && !opt.types.eofree) continue;
+                for (const mis of [false, true]) {
+                    combos.push({c, e, mis});
+                }
+            }
+        }
+        const seoOK = (C, cb) => {
+            const ok = [];
+            const cache = {};
+            for (const k of combos) {
+                if (!(k.e in cache)) cache[k.e] = X.eoGood[k.e][X.readW(C, k.e)];
+                const mask = X.cbMask[cb[k.c]];
+                const g = cache[k.e] & mask;
+                if (k.mis ? g==0 : g==mask) ok.push(k);
+            }
+            return ok;
+        };
+        {
+            const cube = new Cube();
+            cube.C = [...startCube.C];
+            const path = [];
+            // satisfied: 手前(prefix)で既に成立した組み合わせ。それを延ばしたものは数えない。
+            const rec = (depth, lastFace, satisfied) => {
+                const cb = {};
+                for (const c of XD_AXES) cb[c] = X.readCb(cube.C, c);
+                const now = new Set(satisfied);
+                for (const k of seoOK(cube.C, cb)) {
+                    const key = `${k.c}${k.e}${k.mis}`;
+                    if (satisfied.has(key)) continue;
+                    now.add(key);
+                    starts.push({...k, seo: [...path]});
+                }
+                if (depth==opt.seoMaxDepth) return;
+                for (let mi=0; mi<18; mi++) {
+                    if (!xdAllowed(mi, lastFace)) continue;
+                    cube.move(XD_MOVES[mi]);
+                    path.push(XD_MOVES[mi]);
+                    rec(depth+1, mi/3|0, now);
+                    path.pop();
+                    cube.undo();
+                }
+            };
+            rec(0, -1, new Set());
+        }
+        for (const st of starts) st.pre = [];
+        // EDH の EO(通常のEO)からも始める。EO は全スライスの sEO を満たす。
+        //  inverse 側の手(括弧内)は normal 側の前に回す手(premove)として扱う。
+        if (side=="normal" && opt.useEO) {
+            for (const eo of eos) {
+                for (const c of XD_AXES) {
+                    starts.push({c, e: eo.axis, mis: false, seo: [...eo.normal], pre: [...eo.inverse], fromEO: true});
+                }
+            }
+        }
+        starts.sort((a, b) => a.seo.length+a.pre.length-(b.seo.length+b.pre.length));
+
+        // ---- stage 2: sEO を保つ手で DR-Xs へ
+        let used = 0;
+        for (const st of starts) {
+            if (used>=opt.seoMaxNumber) break;
+            used++;
+            st.id = side[0]+used;
+            seos.push({id: st.id, side, c: st.c, e: st.e, mis: st.mis, seo: st.seo, pre: st.pre, fromEO: !!st.fromEO});
+            const cube = new Cube();
+            if (st.pre.length>0) {
+                for (const m of reverse(st.pre)) cube.move(m);
+                for (const m of base) cube.move(m);
+            } else {
+                cube.C = [...startCube.C];
+            }
+            const Cs = [...cube.C];
+            for (const m of st.seo) cube.move(m);
+            const C0 = [...cube.C];
+            const c = st.c, e = st.e;
+            const tw0 = X.readTw(C0, c), cb0 = X.readCb(C0, c), w0 = X.readW(C0, e);
+            if (tw0<0 || cb0<0) continue;
+            const fullEO = XD_AXES.some(a => a!=c && X.eoGood[a][X.readW(C0, a)]==4095);
+            const goodE = X.eoGood[e];
+            const path = [];
+            const maxD = opt.xsMaxDepth-st.seo.length-st.pre.length;
+            if (maxD<0) continue;
+            const lastFace0 = st.seo.length>0 ? XD_FACES.indexOf(st.seo[st.seo.length-1][0]) : -1;
+
+            const leaf = (P) => {
+                const cc = new Cube();
+                cc.C = [...C0];
+                for (const m of path) cc.move(m);
+                const fe = X.countFE(cc.C, c, P);
+                // drBadEdge はスライスエッジの向きを見ないので、EO も確かめる。
+                const isDR = cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0 && X.eoGood[X.drEOAxis[c]][X.readW(cc.C, X.drEOAxis[c])]==4095;
+                if (isDR && fullEO) return;   // EO→DR は EDH で見つかる
+                const all = [...st.seo, ...path];
+                const key = side+":"+st.pre.join(" ")+"|"+all.join(" ");
+                if (seen.has(key)) return;
+                seen.add(key);
+                // RZP-Xs: sEO の後のどこまでを RZP とするか(DRM と DR trigger の設定で決める)
+                const split = xdChooseRZPSplit(C0, path, c, e, P, st.seo.length+st.pre.length, opt);
+                if (!split) return;
+                // ---- stage 3: 本当の DR(c軸)へ
+                const fixes = isDR ? [[]] : xdFix(X, cc.C, c, path.length>0 ? XD_FACES.indexOf(path[path.length-1][0]) : lastFace0,
+                    Math.min(opt.fixMaxDepth, opt.drMaxDepth-all.length-st.pre.length));
+                // DR-Xs の後に NISS: 反対側でスライス修正(DR)
+                //  反対側では「c の色が P の面」が「P の色が c の面」になるので、DR の軸は P(と c)を試す。
+                let fixesSw = [];
+                const other = side=="normal" ? "inverse" : "normal";
+                if (opt.fixSwitch && !isDR) {
+                    const otherMoves = side=="normal" ? st.pre : [];
+                    const oc = xdSideCube(other, scramble, otherMoves, all);
+                    const lf = otherMoves.length>0 ? XD_FACES.indexOf(otherMoves[otherMoves.length-1][0]) : -1;
+                    fixesSw = xdFixSwitched(X, oc.C, P, c, lf, Math.min(opt.fixMaxDepth, opt.drMaxDepth-all.length-st.pre.length));
+                }
+                for (const {fix, axis: drAxis} of fixesSw) {
+                    const xs = xdPairCount(fix);
+                    const kind = fe==8 && xs==2 ? "pseudo" : (e==drAxis ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                    if (!opt.types[kind]) continue;
+                    results.push({
+                        seoId: st.id, side, fixSide: other, drAxis, c, e, mis: st.mis, kind, P, fe, xs,
+                        seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                        rzpMoves: path.slice(0, split.r), rzpDRM: split.drm, trigger: split.trigger,
+                        xsMoves: path.slice(split.r), fix,
+                        total: all.length+fix.length+st.pre.length,
+                    });
+                }
+                if (fixes.length==0 && fixesSw.length==0 && partialTypeOK(e, c)) {
+                    partials.push({
+                        seoId: st.id, side, c, e, mis: st.mis, kind: null, P, fe, xs: null,
+                        seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                        rzpMoves: path.slice(0, split.r), rzpDRM: split.drm, trigger: split.trigger,
+                        xsMoves: path.slice(split.r), fix: null,
+                        total: all.length+st.pre.length,
+                    });
+                }
+                for (const fix of fixes.slice(0, 1)) {
+                    // X = スライス修正で使った「向かい合う面の四分の一回転の組」の数
+                    const xs = xdPairCount(fix);
+                    // 種類: pseudo DR(8fe を2スライスで DR) > wrong-axis(EO軸 = DR軸) > EO-free(スライス不要) > DR-fe
+                    const kind = fe==8 && xs==2 ? "pseudo" : (e==c ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                    if (!opt.types[kind]) continue;
+                    if (xdEDHFindable(X, Cs, [...all, ...fix], c, opt.edhEOMaxDepth-st.pre.length)) continue;
+                    results.push({
+                        seoId: st.id, side, c, e, mis: st.mis, kind, P, fe, xs,
+                        seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                        rzpMoves: path.slice(0, split.r), rzpDRM: split.drm, trigger: split.trigger,
+                        xsMoves: path.slice(split.r), fix,
+                        total: all.length+fix.length+st.pre.length,
+                    });
+                }
+            };
+
+            const dfs = (depth, tw, cb, w, lastFace) => {
+                if ((++nodes & 4095)==0 && Date.now()-t0>opt.timeLimit) {
+                    timedOut = true;
+                }
+                if (timedOut) return;
+                for (const P of XD_AXES) {
+                    if (tw==X.twT[P] && cb==X.cbT[P]) {
+                        leaf(P);
+                        return;
+                    }
+                }
+                if (depth==maxD) return;
+                let h = 99;
+                for (const P of XD_AXES) h = Math.min(h, X.prTw[P][tw*X.NC+cb]);
+                if (depth+h>maxD) return;
+                for (let mi=0; mi<18; mi++) {
+                    if (!xdAllowed(mi, lastFace)) continue;
+                    const ncb = X.cbMove[cb*18+mi], nw = X.wMove[w*18+mi];
+                    const mask = X.cbMask[ncb], g = goodE[nw] & mask;
+                    if (st.mis ? g!=0 : g!=mask) continue;   // sEO を崩す手は使わない
+                    path.push(XD_MOVES[mi]);
+                    dfs(depth+1, X.twMove[tw*18+mi], ncb, nw, mi/3|0);
+                    path.pop();
+                }
+            };
+            dfs(0, tw0, cb0, w0, lastFace0);
+            if (timedOut) break;
+
+            // ---- RZP-Xs の後に NISS: 反対側に切り替えて DR-Xs → DR
+            //  RZP-Xs(sEO を保つ手、選んだ DRM)まではこの側、その後は反対側で探す。
+            //  DRM(悪いコーナー・エッジの数)は NISS で変わらない。
+            if (opt.switchAfterRZP && used<=opt.switchStarts) {
+                const rzpRel = Math.min(opt.rzpMaxDepth, opt.xsMaxDepth)-st.seo.length-st.pre.length;
+                const sel = (opt.rzpDRMs || Object.keys(XDR_TRIGGERS)).filter(k => k!="other" && k!="0e0c");
+                const cands = [];
+                // 浅い順に RZP-Xs の候補を集める
+                const enumR = (depth, target, tw, cb, w, lastFace) => {
+                    if (cands.length>=opt.switchPerStart) return;
+                    if (depth==target) {
+                        // NISS で悪いコーナー・エッジの数が変わらないのは P = c 軸(センターが合う向き)のとき
+                        for (const P of [c]) {
+                            const be = 2*(4-popcount12(X.cbMask[cb] & X.sliceMask[P]));
+                            const drm = `${be}e${X.bcTab[P][tw]}c`;
+                            const keys = sel.filter(k => k.split("_")[0]==drm);
+                            if (keys.length>0) cands.push({path: [...path], P, drm, keys});
+                        }
+                        return;
+                    }
+                    for (let mi=0; mi<18; mi++) {
+                        if (!xdAllowed(mi, lastFace)) continue;
+                        const ncb = X.cbMove[cb*18+mi], nw = X.wMove[w*18+mi];
+                        const mask = X.cbMask[ncb], g = goodE[nw] & mask;
+                        if (st.mis ? g!=0 : g!=mask) continue;
+                        path.push(XD_MOVES[mi]);
+                        enumR(depth+1, target, X.twMove[tw*18+mi], ncb, nw, mi/3|0);
+                        path.pop();
+                    }
+                };
+                for (let d=0; d<=rzpRel && cands.length<opt.switchPerStart; d++) {
+                    enumR(0, d, tw0, cb0, w0, lastFace0);
+                }
+                const other = side=="normal" ? "inverse" : "normal";
+                for (const cd of cands) {
+                    if (timedOut) break;
+                    const mS = [...st.seo, ...cd.path];          // この側の手
+                    const mO = side=="normal" ? st.pre : [];     // 反対側の手(EOの括弧内)
+                    const oc = new Cube();
+                    if (side=="normal") {
+                        for (const m of reverse(mS)) oc.move(m);
+                        for (const m of reverse(scramble)) oc.move(m);
+                        for (const m of mO) oc.move(m);
+                    } else {
+                        for (const m of reverse(mS)) oc.move(m);
+                        for (const m of scramble) oc.move(m);
+                    }
+                    const OC = [...oc.C];
+                    const usedN = mS.length+mO.length;
+                    const maxD2 = opt.xsMaxDepth-usedN;
+                    if (maxD2<1) continue;
+                    const P = cd.P;
+                    const lf2 = mO.length>0 ? XD_FACES.indexOf(mO[mO.length-1][0]) : -1;
+                    const p2 = [];
+                    const leaf2 = () => {
+                        const cc = new Cube();
+                        cc.C = [...OC];
+                        for (const m of p2) cc.move(m);
+                        let trigger = null;
+                        if (opt.restrictTrigger) {
+                            trigger = xdTriggerOK(p2, cd.drm, cd.keys, P, e);
+                            if (trigger===null) return;
+                        }
+                        const fe = X.countFE(cc.C, c, P);
+                        const isDR = cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0 && X.eoGood[X.drEOAxis[c]][X.readW(cc.C, X.drEOAxis[c])]==4095;
+                        const key = side+":"+st.pre.join(" ")+"|"+mS.join(" ")+"|sw|"+p2.join(" ");
+                        if (seen.has(key)) return;
+                        seen.add(key);
+                        const fixes = isDR ? [[]] : xdFix(X, cc.C, c, p2.length>0 ? XD_FACES.indexOf(p2[p2.length-1][0]) : lf2,
+                            Math.min(opt.fixMaxDepth, opt.drMaxDepth-usedN-p2.length));
+                        // DR-Xs の後に NISS: もとの側(side)でスライス修正
+                        let fixesSw = [];
+                        if (opt.fixSwitch && !isDR) {
+                            const oc = xdSideCube(side, scramble, mS, [...mO, ...p2]);
+                            const lf = mS.length>0 ? XD_FACES.indexOf(mS[mS.length-1][0]) : -1;
+                            fixesSw = xdFixSwitched(X, oc.C, P, c, lf, Math.min(opt.fixMaxDepth, opt.drMaxDepth-usedN-p2.length));
+                        }
+                        for (const {fix, axis: drAxis} of fixesSw) {
+                            const xs = xdPairCount(fix);
+                            const kind = fe==8 && xs==2 ? "pseudo" : (e==drAxis ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                            if (!opt.types[kind]) continue;
+                            results.push({
+                                seoId: st.id, side, xsSide: other, fixSide: side, drAxis, c, e, mis: st.mis, kind, P, fe, xs,
+                                seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                                rzpMoves: cd.path, rzpDRM: cd.drm, trigger,
+                                xsMoves: [...p2], fix,
+                                total: usedN+p2.length+fix.length,
+                            });
+                        }
+                        if (fixes.length==0 && fixesSw.length==0 && partialTypeOK(e, c)) {
+                            partials.push({
+                                seoId: st.id, side, xsSide: other, c, e, mis: st.mis, kind: null, P, fe, xs: null,
+                                seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                                rzpMoves: cd.path, rzpDRM: cd.drm, trigger,
+                                xsMoves: [...p2], fix: null,
+                                total: usedN+p2.length,
+                            });
+                        }
+                        for (const fix of fixes.slice(0, 1)) {
+                            const xs = xdPairCount(fix);
+                            const kind = fe==8 && xs==2 ? "pseudo" : (e==c ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                            if (!opt.types[kind]) continue;
+                            results.push({
+                                seoId: st.id, side, xsSide: other, c, e, mis: st.mis, kind, P, fe, xs,
+                                seo: st.seo, pre: st.pre, fromEO: !!st.fromEO,
+                                rzpMoves: cd.path, rzpDRM: cd.drm, trigger,
+                                xsMoves: [...p2], fix,
+                                total: usedN+p2.length+fix.length,
+                            });
+                        }
+                    };
+                    const tw1 = X.readTw(OC, c), cb1 = X.readCb(OC, c);
+                    if (tw1<0 || cb1<0) continue;
+                    const dfs2 = (depth, tw, cb, lastFace) => {
+                        if ((++nodes & 4095)==0 && Date.now()-t0>opt.timeLimit) timedOut = true;
+                        if (timedOut) return;
+                        if (tw==X.twT[P] && cb==X.cbT[P]) {
+                            if (depth>0) leaf2();
+                            return;
+                        }
+                        if (depth==maxD2) return;
+                        if (depth+X.prTw[P][tw*X.NC+cb]>maxD2) return;
+                        for (let mi=0; mi<18; mi++) {
+                            if (!xdAllowed(mi, lastFace)) continue;
+                            p2.push(XD_MOVES[mi]);
+                            dfs2(depth+1, X.twMove[tw*18+mi], X.cbMove[cb*18+mi], mi/3|0);
+                            p2.pop();
+                        }
+                    };
+                    dfs2(0, tw1, cb1, lf2);
+                }
+            }
+        }
+    }
+    results.sort((a, b) => a.total-b.total || a.seo.length+a.xsMoves.length-(b.seo.length+b.xsMoves.length));
+    results.timedOut = timedOut;
+    // DR-Xs 止まりは sEO ごとに短い順で opt.partialPerSEO 件まで
+    partials.sort((a, b) => a.total-b.total);
+    const perSeo = {};
+    results.partials = partials.filter(p => {
+        const n = perSeo[p.seoId] || 0;
+        if (n>=opt.partialPerSEO) return false;
+        perSeo[p.seoId] = n+1;
+        return true;
+    });
+    results.seos = seos;
+    return results;
+}
+
+// EDH(EO → EOを保つ手で DR)で見つかる形なら true。
+//  ある時点で c軸と直交する軸 a の EO が揃い、そこから先に a軸の四分の一回転がない。
+function xdEDHFindable(X, C0, moves, c, eoMaxDepth) {
+    const cube = new Cube();
+    cube.C = [...C0];
+    const axes = XD_AXES.filter(a => a!=c);
+    for (let p=0; p<=moves.length; p++) {
+        if (p>0) cube.move(moves[p-1]);
+        if (p>eoMaxDepth) break;
+        for (const a of axes) {
+            if (X.eoGood[a][X.readW(cube.C, a)]!=4095) continue;
+            const rest = moves.slice(p);
+            if (rest.every(m => XD_FACE_AXIS[m[0]]!=a || m[1]=="2")) return true;
+        }
+    }
+    return false;
+}
+
+// ---- non-EDH: RZP-Xs と DR trigger
+// 選べるトリガー(EDH の Special RZP と同じ一覧 + 標準)。キーの "_" より前が DRM(e が先の表記)。
+const XDR_TRIGGERS = {
+    "0e0c": "", "4e4c": "R", "2e3c": "R U R", "2e4c": "R U2 R",
+    "6e4c": "R U2 L", "8e7c": "R U L", "8e8c": "R L", "4e7c": "R U D2 R", "6e3c": "R U D2 L",
+    "4e5c_1": "R U F2 R", "4e5c_2": "R U' F2 R", "4e5c_3": "R F2 U R", "4e5c_4": "R F2 U' R",
+    "4e6c_1": "R U D R", "4e6c_2": "R U' D R",
+    "4e3c_1": "R U' F2 B2 L", "4e3c_2": "R U L D2 L", "4e3c_3": "R F2 B2 U' L", "4e3c_4": "R U L U2 R",
+    "4e3c_5": "R U F2 D2 L", "4e3c_6": "R D' R U' R", "4e3c_7": "R F2 R D R", "4e3c_8": "R U F2 U2 R",
+    "4e3c_9": "R U2 B2 U R", "4e3c_10": "R U2 L U R", "4e3c_11": "R' U' R' U' R",
+};
+const XDR_KNOWN_DRMS = [...new Set(Object.keys(XDR_TRIGGERS).map(k => k.split("_")[0]))];
+
+// P軸についての DRM(fe は無視)。e が先の表記 "4e4c"
+function xdDRM(C, c, P) {
+    const cols = XD_AXIS_COLORS[c], pf = XD_AXIS_COLORS[P];
+    const faceOf = f => "ULFRBD"[f/9|0];
+    let bc = 0;
+    for (const p of Cube.CORNER_STICKERS) {
+        const f = p.find(x => pf.includes(faceOf(x)));
+        if (!cols.includes(C[f])) bc++;
+    }
+    let be = 0;
+    for (const i of XD_SLICE_POS[P]) {
+        const p = Cube.EDGE_STICKERS[i];
+        if (cols.includes(C[p[0]]) || cols.includes(C[p[1]])) be += 2;
+    }
+    return `${be}e${bc}c`;
+}
+
+// アルゴの形が一致するか(R/L = トリガー軸、U/D = DR軸、F/B = EO軸。四分の一回転の向きは問わない)
+function xdAlgMatch(win, alg, lastAxis, P, e) {
+    const a = alg.split(" ");
+    if (a.length!=win.length) return false;
+    const third = XD_AXES.find(x => x!=lastAxis && x!=P);
+    const axes = [lastAxis, P, third];                 // アルゴの R/L, U/D, F/B に対応する軸
+    const letters = [["R", "L"], ["U", "D"], ["F", "B"]];
+    for (let flip=0; flip<8; flip++) {
+        const faceMap = {};
+        for (let i=0; i<3; i++) {
+            const pair = axes[i].split("/");
+            const sw = flip>>i&1;
+            faceMap[letters[i][0]] = pair[sw];
+            faceMap[letters[i][1]] = pair[1-sw];
+        }
+        let ok = true;
+        for (let k=0; k<a.length && ok; k++) {
+            if (faceMap[a[k][0]]!=win[k][0]) ok = false;
+            else if ((a[k][1]=="2")!=(win[k][1]=="2")) ok = false;
+        }
+        if (ok) return true;
+    }
+    return false;
+}
+
+// rest(RZP-Xs から DR-Xs までの手)が [DR moves*] + [トリガー] になっているか
+function xdTriggerOK(rest, drm, keys, P, e) {
+    if (drm=="0e0c") {
+        return rest.length==0 ? "" : null;
+    }
+    if (rest.length==0) return null;
+    const last = rest[rest.length-1];
+    if (last[1]=="2") return null;
+    const lastAxis = XD_FACE_AXIS[last[0]];
+    if (lastAxis==P) return null;
+    const isLastAxisQT = m => XD_FACE_AXIS[m[0]]==lastAxis && m[1]!="2";
+    const spec = getTriggerSpec(drm);
+    if (spec) {
+        const classify = m => {
+            const half = m[1]=="2", ax = XD_FACE_AXIS[m[0]];
+            if (ax==P) return half ? "dr-ht" : "dr-qt";
+            if (ax==e) return half ? "eo-ht" : "eo-qt";
+            return null;
+        };
+        const n = spec.n;
+        if (rest.length<n) return null;
+        if (rest.slice(0, rest.length-n).some(isLastAxisQT)) return null;
+        if (!checkTriggerWindow(rest.slice(-n), spec, isLastAxisQT, isLastAxisQT, classify)) return null;
+        // 選ばれたアルゴのうち形が一致するもの(なければ DRM の標準の形)
+        const hit = keys.find(k => xdAlgMatch(rest.slice(-XDR_TRIGGERS[k].split(" ").length), XDR_TRIGGERS[k], lastAxis, P, e));
+        if (keys.length>0 && keys.every(k => k.includes("_")) && !hit) return null;
+        return rest.slice(-n).join(" ");
+    }
+    for (const k of keys) {
+        const alg = XDR_TRIGGERS[k];
+        const n = alg.split(" ").length;
+        if (rest.length<n) continue;
+        if (rest.slice(0, rest.length-n).some(isLastAxisQT)) continue;
+        if (xdAlgMatch(rest.slice(-n), alg, lastAxis, P, e)) return rest.slice(-n).join(" ");
+    }
+    return null;
+}
+
+// sEO の後の手 path を RZP-Xs と DR-Xs に分ける。
+//  RZP-Xs の DRM が選ばれた一覧にあり(「その他」を選んでいれば一覧外も可)、
+//  Restrict DR trigger なら DR-Xs の手がそのトリガーの形になる、最も早い位置。
+function xdChooseRZPSplit(C0, path, c, e, P, used, opt) {
+    const cube = new Cube();
+    cube.C = [...C0];
+    const drms = [xdDRM(cube.C, c, P)];
+    for (const m of path) {
+        cube.move(m);
+        drms.push(xdDRM(cube.C, c, P));
+    }
+    const maxR = Math.min(path.length, opt.rzpMaxDepth-used);
+    const sel = opt.rzpDRMs || ["other", ...Object.keys(XDR_TRIGGERS)];
+    for (let r=0; r<=maxR; r++) {
+        const drm = drms[r];
+        const keys = sel.filter(k => k.split("_")[0]==drm);
+        const known = XDR_KNOWN_DRMS.includes(drm);
+        if (keys.length==0 && !(!known && sel.includes("other"))) continue;
+        let trigger = null;
+        if (opt.restrictTrigger) {
+            if (!known) continue;
+            trigger = xdTriggerOK(path.slice(r), drm, keys, P, e);
+            if (trigger===null) continue;
+        }
+        return {r, drm, trigger};
+    }
+    return null;
+}
+
+// DR-Xs から本当の DR(c軸)まで。最短の手順を最大4通り。
+function xdFix(X, C, c, lastFace0, maxDepth, extraGoal = null, maxSols = 4) {
+    const tw0 = X.readTw(C, c), cb0 = X.readCb(C, c);
+    const ea = X.drEOAxis[c];
+    const w0 = X.readW(C, ea);
+    const goal = X.wAllGood[ea];
+    const sols = [];
+    const path = [];
+    const dfs = (depth, maxD, tw, cb, w, lastFace) => {
+        if (tw==X.twT[c] && cb==X.cbT[c] && w==goal) {
+            const cc = new Cube();
+            cc.C = [...C];
+            for (const m of path) cc.move(m);
+            if (cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0 && (!extraGoal || extraGoal(path))) {
+                sols.push([...path]);
+            }
+            return;
+        }
+        if (depth==maxD) return;
+        const h = Math.max(X.prTw[c][tw*X.NC+cb], X.prEO[c][w*X.NC+cb]);
+        if (depth+h>maxD) return;
+        for (let mi=0; mi<18 && sols.length<maxSols; mi++) {
+            if (!xdAllowed(mi, lastFace)) continue;
+            path.push(XD_MOVES[mi]);
+            dfs(depth+1, maxD, X.twMove[tw*18+mi], X.cbMove[cb*18+mi], X.wMove[w*18+mi], mi/3|0);
+            path.pop();
+        }
+    };
+    for (let d=1; d<=maxDepth && sols.length==0; d++) {
+        dfs(0, d, tw0, cb0, w0, lastFace0);
+    }
+    return sols;
+}
+
+// ===== スライス修正を HTR の後に回すパターン =====
+//  DR-Xs(センターずれ・fe あり)のまま、DR-Xs の軸 P で HTR(コーナー)を作り、その後でスライス修正して DR、
+//  最後に finish。HTR はスライス(U D' のずれ)を無視して判定する。
+let LATE_PRUNE = null;
+function latePrune() {
+    if (LATE_PRUNE) return LATE_PRUNE;
+    ensurePostDRTables();
+    const iU = FIN_MOVES.indexOf("U"), iD = FIN_MOVES.indexOf("D'");
+    // HTR(コーナー + U/D層エッジの位置。U D' のずれ = スライス・センターのずれは無視)
+    const goal = new Set(), cGoal = new Set(), eGoal = new Set();
+    for (const k of postDRTable.keys()) {
+        let c = Math.floor(k/40320), e1 = k%40320;
+        for (let r=0; r<4; r++) {
+            goal.add(c*40320+e1); cGoal.add(c); eGoal.add(e1);
+            c = FIN_CT[iD][FIN_CT[iU][c]];
+            e1 = FIN_E1T[iD][FIN_E1T[iU][e1]];
+        }
+    }
+    const bfs = (g, T) => {
+        const d = new Int8Array(40320).fill(-1);
+        let q = [...g];
+        for (const x of q) d[x] = 0;
+        for (let depth=0; q.length>0; depth++) {
+            const nq = [];
+            for (const x of q) {
+                for (let mi=0; mi<FIN_MOVES.length; mi++) {
+                    const y = T[mi][x];
+                    if (d[y]<0) { d[y] = depth+1; nq.push(y); }
+                }
+            }
+            q = nq;
+        }
+        return d;
+    };
+    LATE_PRUNE = {goal, dc: bfs(cGoal, FIN_CT), de: bfs(eGoal, FIN_E1T)};
+    return LATE_PRUNE;
+}
+// U/D層エッジの位置(向きは無視 = fe があっても読める)
+function readE1Unordered(cube) {
+    const E1I = [[1, 37], [3, 10], [5, 28], [7, 19], [46, 25], [48, 16], [50, 34], [52, 43]];
+    const E1F = {"UB": 0, "UL": 1, "UR": 2, "UF": 3, "DF": 4, "DL": 5, "DR": 6, "DB": 7};
+    const E1 = [];
+    for (const [a, b] of E1I) {
+        const x = cube.C[a], y = cube.C[b];
+        const id = E1F[x+y] ?? E1F[y+x];
+        if (id===undefined) return -1;
+        E1.push(id);
+    }
+    return perm2index8(E1);
+}
+// 面の記号を DR軸 P を U/D に向けた座標へ(fixAxisMove と同じ)/ 元に戻す
+const XD_FIX = {
+    "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
+    "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
+    "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
+};
+const XD_UNFIX = {};
+for (const a of XD_AXES) {
+    XD_UNFIX[a] = {};
+    for (const [k, v] of Object.entries(XD_FIX[a])) XD_UNFIX[a][v] = k;
+}
+// ルートの手(normal / inverse)。fix を含めるかどうか
+// DR-Xs の後に NISS したときのスライス修正。反対側の盤面は「P の色が c の面」なので、
+// DR の軸は P(反対側で色と面がそろう軸)にする。最短のものを1つ返す。
+function xdFixSwitched(X, C, P, c, lastFace, maxDepth) {
+    const out = [];
+    for (const axis of [P]) {
+        const f = xdFix(X, C, axis, lastFace, maxDepth, null, 1);
+        if (f.length>0) out.push({fix: f[0], axis});
+    }
+    return out;
+}
+
+// sd の側の盤面: 反対側の手(other)を先に逆順で、スクランブル(inverse は逆)、この側の手(mine)
+function xdSideCube(sd, scramble, mine, other) {
+    const c = new Cube();
+    for (const m of reverse(other)) c.move(m);
+    for (const m of (sd=="normal" ? scramble : reverse(scramble))) c.move(m);
+    for (const m of mine) c.move(m);
+    return c;
+}
+
+function xdRouteArrays(r, withFix) {
+    const a = [...r.seo, ...(r.rzpMoves || [])];
+    const b = [...r.xsMoves, ...(r.htrMoves || []), ...(withFix ? r.fix : [])];
+    const xsSide = r.xsSide || r.side;
+    if (xsSide==r.side) {
+        const all = [...a, ...b];
+        return r.side=="normal" ? {normal: all, inverse: [...r.pre]} : {normal: [], inverse: all};
+    }
+    return r.side=="normal" ? {normal: a, inverse: [...r.pre, ...b]} : {normal: b, inverse: a};
+}
+
+function searchLateFix(scramble, results, opt) {
+    const X = xdInit();
+    const LP = latePrune();
+    const out = [];
+    const seen = new Set();
+    const t0 = Date.now();
+    let count = 0;
+    // 種類ごとに短い順で交互に取り出す(1種類だけで上限を使い切らないように)
+    const byKind = {};
+    for (const r of results) (byKind[r.kind] = byKind[r.kind] || []).push(r);
+    const order = [];
+    const lists = Object.values(byKind);
+    for (let i=0; lists.some(l => i<l.length); i++) {
+        for (const l of lists) if (i<l.length) order.push(l[i]);
+    }
+    for (const r of order) {
+        if (r.fix.length==0) continue;               // もう DR になっているものは対象外
+        if (r.fixSide && r.fixSide!=(r.xsSide || r.side)) continue;   // DR-Xs の後に NISS したものは対象外
+        const key = r.side+"|"+(r.xsSide||r.side)+"|"+r.pre.join(" ")+"|"+r.seo.join(" ")+"|"+(r.rzpMoves||[]).join(" ")+"|"+r.xsMoves.join(" ");
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (++count>opt.lateStates || Date.now()-t0>opt.timeLimit) break;
+        const arr = xdRouteArrays(r, false);
+        const xsSide = r.xsSide || r.side;
+        // DR-Xs の側の盤面(元の向き)
+        const seq = xsSide=="normal"
+            ? [...reverse(arr.inverse), ...scramble, ...arr.normal]
+            : [...reverse(arr.normal), ...reverse(scramble), ...arr.inverse];
+        const P = r.P, c = r.c;
+        // P を U/D に向けた座標、色も c を U/D に(どちらも回転なので鏡像にならない)
+        const fc = new Cube();
+        for (const m of seq) fc.move(XD_FIX[P][m[0]]+m.substr(1));
+        // 置き換えた座標での色 → 元の色 → c を U/D にする色
+        fc.C = fc.C.map(col => XD_FIX[c][XD_UNFIX[P][col]]);
+        let c0, e0;
+        try { c0 = new Cube2(fc).C; } catch (err) { continue; }
+        e0 = readE1Unordered(fc);
+        if (!(c0>=0) || !(e0>=0)) continue;
+        const own = xsSide=="normal" ? arr.normal : arr.inverse;
+        const lastF = own.length>0 ? XD_FIX[P][own[own.length-1][0]] : "";
+        const sols = [];
+        const path = [];
+        const dfs = (cc, ee, depth, maxD, lf) => {
+            if (LP.goal.has(cc*40320+ee)) {
+                if (depth==maxD) sols.push([...path]);
+                return;
+            }
+            if (depth+Math.max(LP.dc[cc], LP.de[ee])>maxD) return;
+            for (let mi=0; mi<FIN_MOVES.length && sols.length<opt.latePerState; mi++) {
+                const m = FIN_MOVES[mi];
+                if (m[0]==lf) continue;
+                if ((m[0]=="U" && lf=="D") || (m[0]=="F" && lf=="B") || (m[0]=="R" && lf=="L")) continue;
+                path.push(m);
+                dfs(FIN_CT[mi][cc], FIN_E1T[mi][ee], depth+1, maxD, m[0]);
+                path.pop();
+            }
+        };
+        // 最短の手数と +1 手まで
+        let firstD = -1;
+        for (let d=1; d<=opt.lateHtrDepth; d++) {
+            if (firstD>=0 && d>firstD+1) break;
+            dfs(c0, e0, 0, d, lastF);
+            if (firstD<0 && sols.length>0) firstD = d;
+            if (Date.now()-t0>opt.timeLimit) break;
+        }
+        for (const fixedH of sols) {
+            const H = fixedH.map(m => XD_UNFIX[P][m[0]]+m.substr(1));
+            // HTR の後の盤面からスライス修正で DR へ
+            const z = new Cube();
+            for (const m of seq) z.move(m);
+            for (const m of H) z.move(m);
+            // スライス修正: DR で、しかもコーナーもエッジも HTR(スライスのずれは無視)になる手順
+            const iU = FIN_MOVES.indexOf("U"), iD = FIN_MOVES.indexOf("D'");
+            const isHTRAfter = f2 => {
+                const w = new Cube();
+                for (const m of [...seq, ...H, ...f2]) w.move(XD_FIX[c][m[0]]+m.substr(1));
+                let cw;
+                try { cw = new Cube2(w); } catch (err) { return false; }
+                if (!(cw.C>=0) || !(cw.E1>=0)) return false;
+                return postDRTable.has(cw.C*40320+cw.E1) ||
+                    postDRTable.has(FIN_CT[iD][FIN_CT[iU][cw.C]]*40320+FIN_E1T[iD][FIN_E1T[iU][cw.E1]]);
+            };
+            const fixes = xdFix(X, z.C, c, XD_FACES.indexOf(H[H.length-1][0]), opt.lateFixDepth, isHTRAfter, 1);
+            for (const f2 of fixes) {
+                if (xdPairCount(f2)==0) continue;    // スライスを使わないなら普通の DR
+                out.push({...r, htrMoves: H, fix: f2, late: true,
+                    total: r.total-r.fix.length+H.length+f2.length});
+                break;
+            }
+        }
+    }
+    out.sort((a, b) => a.total-b.total);
+    return out;
+}
+
+// ルート(r)から DR を組み立てる。段ごとに、その段を行う側(normal / inverse)へ手を振り分ける。
+function xdBuildDR(scramble, r) {
+    const drAxis = r.drAxis || r.c;
+    const dummyAxis = r.e!=drAxis ? r.e : XD_AXES.find(a => a!=drAxis);
+    const eo = new EO(scramble, dummyAxis, [], []);
+    const rzp = new RZP(scramble, eo, drAxis, [], [], true);
+    const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
+    const N = [], I = [...r.pre];
+    const add = (sd, ms) => (sd=="normal" ? N : I).push(...ms);
+    add(r.side, [...r.seo, ...(r.rzpMoves || [])]);
+    add(xsSide, r.xsMoves);
+    add(fixSide, [...(r.htrMoves || []), ...r.fix]);
+    return new DR(scramble, rzp, N, I);
+}
+
+const FIN_FIX_AXIS = {
+    "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
+    "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
+    "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
+};
+// DR の盤面(軸を U/D に向けたもの)の finish の手数の下限。表を引くだけ。
+function finishHeuristic(cube) {
+    let c2;
+    try { c2 = new Cube2(cube); } catch (err) { return 0; }
+    if (!(c2.C>=0) || !(c2.E1>=0) || !(c2.E2>=0)) return 0;
+    let h = finishTable.get(finKey(c2.C, c2.E1, c2.E2));
+    if (h===undefined) h = finishTableMax+1;
+    const h2 = finishCornerTable[c2.C<<1|FIN_EPARITY[c2.E2]];
+    if (h2!=255 && h2>h) h = h2;
+    const h3 = finishEdgeTable[c2.E1*24+c2.E2];
+    if (h3!=255 && h3>h) h = h3;
+    return h;
+}
+
+// finish の手数の下限(searchFinish と同じ開始状態に、表の値を使う)
+function finishLowerBound(scramble, dr) {
+    const fix = {
+        "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
+        "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
+        "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
+    }[dr.axis];
+    const fx = m => fix[m[0]]+m.substr(1);
+    const normal = [...dr.rzp.eo.normal, ...dr.rzp.normal, ...dr.normal].map(fx);
+    const inverse = [...dr.rzp.eo.inverse, ...dr.rzp.inverse, ...dr.inverse].map(fx);
+    let lb = Infinity;
+    for (let revN=0; revN<2; revN++) {
+        if (revN==1 && normal.length==0) continue;
+        for (let revI=0; revI<2; revI++) {
+            if (revI==1 && inverse.length==0) continue;
+            const cube = new Cube();
+            if (revI) cube.move(inverse[inverse.length-1][0]+"2");
+            for (const m of reverse(inverse)) cube.move(m);
+            for (const m of scramble) cube.move(fx(m));
+            for (const m of normal) cube.move(m);
+            if (revN) cube.move(normal[normal.length-1][0]+"2");
+            let c2;
+            try { c2 = new Cube2(cube); } catch (err) { continue; }
+            let h = finishTable.get(finKey(c2.C, c2.E1, c2.E2));
+            if (h===undefined) h = finishTableMax+1;
+            const h2 = finishCornerTable[c2.C<<1|FIN_EPARITY[c2.E2]];
+            if (h2!=255 && h2>h) h = h2;
+            const h3 = finishEdgeTable[c2.E1*24+c2.E2];
+            if (h3!=255 && h3>h) h = h3;
+            lb = Math.min(lb, h+revN+revI);
+        }
+    }
+    return lb;
+}
+
+// スライス修正(DR)を、最短から maxD 手まで(最短で止めずに)集める
+function xdFixRange(X, C, c, lastFace0, minD, maxD, maxSols) {
+    const tw0 = X.readTw(C, c), cb0 = X.readCb(C, c);
+    const ea = X.drEOAxis[c];
+    const w0 = X.readW(C, ea);
+    const goal = X.wAllGood[ea];
+    const sols = [];
+    const path = [];
+    const dfs = (depth, d, tw, cb, w, lastFace) => {
+        if (tw==X.twT[c] && cb==X.cbT[c] && w==goal) {
+            if (depth==d) {
+                const cc = new Cube();
+                cc.C = [...C];
+                for (const m of path) cc.move(m);
+                if (cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0) sols.push([...path]);
+            }
+            return;
+        }
+        if (depth==d) return;
+        const h = Math.max(X.prTw[c][tw*X.NC+cb], X.prEO[c][w*X.NC+cb]);
+        if (depth+h>d) return;
+        for (let mi=0; mi<18 && sols.length<maxSols; mi++) {
+            if (!xdAllowed(mi, lastFace)) continue;
+            path.push(XD_MOVES[mi]);
+            dfs(depth+1, d, X.twMove[tw*18+mi], X.cbMove[cb*18+mi], X.wMove[w*18+mi], mi/3|0);
+            path.pop();
+        }
+    };
+    // 同じ長さの変化(R L / R L' など)だけで上限に達しないよう、長さごとに maxSols 件まで
+    const all = [];
+    for (let d=Math.max(1, minD); d<=maxD; d++) {
+        sols.length = 0;
+        dfs(0, d, tw0, cb0, w0, lastFace0);
+        all.push(...sols);
+    }
+    return all;
+}
+
+// 見つかったルートを DR として組み立て、finish まで探して送る。
+//  種類ごとに「解の手数」の短いものを Max number 件まで選ぶ。
+//  DR の手数 + finish の下限 の小さい順に調べ、上位に入れないものは finish を探さない(枝刈り)。
+function postXDR(scramble, results, opt, seos = [], partials = []) {
+    // ツリーの根(sEO)と、DR まで届かなかった DR-Xs を先に送る
+    for (const s of seos) post({type: "xdr_seo", seo: s});
+    if (!moveFilterActive(opt.moveFilter)) {
+        partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side}}));
+    }
+    flushPost();
+    const t0 = Date.now();
+    const cap = opt.maxNumber;
+    const SLACK = 1;     // DR と finish の継ぎ目の打ち消しで減る分(実測では 0〜1 手)
+    const groups = new Map();
+    const groupOf = r => {
+        const k = r.kind+(r.late ? ":late" : "");
+        if (!groups.has(k)) groups.set(k, {items: [], list: []});
+        return groups.get(k);
+    };
+    const seenSol = new Set();
+    const kthOf = g => g.list.length>=cap ? g.list[g.list.length-1].num : Infinity;
+    // finish を付けて上位の一覧に入れる(入らなければ false)
+    const offer = (g, r, dr, finish) => {
+        finish.stages = analyzeFinish(scramble, dr, finish.normal);
+        const fn = finish.normal;
+        finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
+        finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+        if (!passMoveFilter(finish, dr, opt.moveFilter)) return false;
+        const num = routeMoveTotals(finish, dr).fin;
+        if (num>=kthOf(g)) return false;
+        const x = finish.stages.lsx;
+        const sol = x && x.solution ? x.solution.join(" ") : "";
+        if (sol && seenSol.has(sol)) return false;     // 同じ解は1つだけ
+        if (sol) seenSol.add(sol);
+        g.list.push({r, dr, finish, num});
+        g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
+        if (g.list.length>cap) g.list.pop();
+        return true;
+    };
+    const makeDR = r => {
+        let dr;
+        try { dr = xdBuildDR(scramble, r); } catch (err) { return null; }
+        if (opt.drCases && !opt.drCases.includes(dr.htrSubset)) return null;
+        // スライス修正を後に回すパターンは、修正後に HTR(0c0)になっているものだけ
+        if (r.late && dr.htrSubset!="0c0") return null;
+        return dr;
+    };
+
+    // ---- 段階 A: 見つかった(最短のスライス修正の)ルート。
+    //  解の手数の上限 K を1手ずつ上げ、finish を K に収まる深さまでだけ探す(浅い探索は速い)。
+    //  種類ごとに DR の短い順で opt.postCands 件までを候補にする
+    {
+        const cnt = {};
+        for (const r of results) {      // results は DR の手数の短い順
+            const k = r.kind+(r.late ? ":late" : "");
+            if ((cnt[k] || 0)>=opt.postCands) continue;
+            const dr = makeDR(r);
+            if (!dr) continue;
+            cnt[k] = (cnt[k] || 0)+1;
+            groupOf(r).items.push({r, dr, key: r.total+finishLowerBound(scramble, dr), done: false});
+        }
+    }
+    // 種類ごとに時間を分けて(件数の少ない種類から)、それぞれ K を上げていく
+    const tA = t0+opt.postTimeLimit*0.6;
+    const glist = [...groups.values()].sort((a, b) => a.items.length-b.items.length);
+    glist.forEach((g, gi) => {
+        g.items.sort((a, b) => a.key-b.key || a.r.total-b.r.total);
+        if (g.items.length==0) return;
+        const gEnd = Date.now()+Math.max(0, tA-Date.now())/(glist.length-gi);
+        let K = g.items[0].key-SLACK;
+        while (Date.now()<gEnd && K<=60) {
+            if (g.list.length>=cap && kthOf(g)<=K) break;      // 上位が確定
+            let any = false;
+            for (const it of g.items) {
+                if (it.done) continue;
+                if (it.key-SLACK>K) break;
+                any = true;
+                // 上位に入る見込みのある深さまで: finish ≤ min(K, kth−1) − DR + SLACK
+                const limit = Math.min(opt.finishMaxDepth, Math.min(K, kthOf(g)-1)-it.r.total+SLACK);
+                if (limit<0) { it.done = true; continue; }
+                const finish = searchFinish(scramble, it.dr, limit);
+                if (finish) {
+                    it.done = true;
+                    offer(g, it.r, it.dr, finish);
+                } else if (limit>=opt.finishMaxDepth) {
+                    it.done = true;
+                    it.noFinish = true;
+                } else {
+                    it.key = Math.max(it.key, it.r.total+limit+1);
+                }
+                if (Date.now()>=gEnd) break;
+            }
+            g.items.sort((a, b) => a.key-b.key || a.r.total-b.r.total);
+            if (!any && g.items.every(it => it.done)) break;
+            K++;
+        }
+    });
+    // finish が Finish max depth 以内にない DR も、枠が余っていれば出す(EDH と同じく「> N」)
+    if (!moveFilterActive(opt.moveFilter)) {
+        for (const g of groups.values()) {
+            for (const it of g.items) {
+                if (g.list.length>=cap) break;
+                if (it.noFinish) g.list.push({r: it.r, dr: it.dr, finish: null, num: 999});
+            }
+        }
+    }
+
+    // ---- 段階 B: DR-Xs の短いものから、最短より長いスライス修正(+altExtra 手まで)も試す。
+    //  最短の修正が良い DR になるとは限らない(例: 7手の修正より 9手の修正の方が finish が短い)。
+    if (opt.altExtra>0) {
+        const X = xdInit();
+        const leaves = new Map();
+        for (const r of results) {
+            if (r.late || r.fix.length==0) continue;
+            const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
+            const key = [r.side, xsSide, fixSide, r.drAxis || r.c, r.pre.join(" "), r.seo.join(" "), (r.rzpMoves || []).join(" "), r.xsMoves.join(" ")].join("|");
+            const base = r.total-r.fix.length;
+            if (!leaves.has(key) || leaves.get(key).r.fix.length>r.fix.length) leaves.set(key, {r, base});
+        }
+        const order = [...leaves.values()].sort((a, b) => a.base-b.base || a.r.fix.length-b.r.fix.length);
+        for (const {r, base} of order) {
+            if (Date.now()-t0>opt.postTimeLimit) break;
+            const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
+            const drAxis = r.drAxis || r.c;
+            const N = [], I = [...r.pre];
+            const add = (sd, ms) => (sd=="normal" ? N : I).push(...ms);
+            add(r.side, [...r.seo, ...(r.rzpMoves || [])]);
+            add(xsSide, r.xsMoves);
+            const mine = fixSide=="normal" ? N : I, other = fixSide=="normal" ? I : N;
+            const cube = xdSideCube(fixSide, scramble, mine, other);
+            const maxD = Math.min(r.fix.length+opt.altExtra, opt.drMaxDepth-base);
+            const lf = mine.length>0 ? XD_FACES.indexOf(mine[mine.length-1][0]) : -1;
+            const Cs = (fixSide==xsSide && xsSide==r.side && drAxis==r.c)
+                ? xdSideCube(r.side, scramble, [], r.side=="normal" ? r.pre : []) : null;
+            // 修正後の DR の finish の下限(表を引くだけ)で並べ、見込みのあるものから調べる。
+            //  inverse 側の DR でも finish の手数は同じ(逆手順)なので、修正する側の盤面で測る。
+            const fx = m => FIN_FIX_AXIS[drAxis][m[0]]+m.substr(1);
+            const baseF = new Cube();
+            for (const m of reverse(other)) baseF.move(fx(m));
+            for (const m of (fixSide=="normal" ? scramble : reverse(scramble))) baseF.move(fx(m));
+            for (const m of mine) baseF.move(fx(m));
+            const fixes = xdFixRange(X, cube.C, drAxis, lf, r.fix.length, maxD, opt.altPerLeaf).map(fix => {
+                const c = new Cube();
+                c.C = [...baseF.C];
+                for (const m of fix) c.move(fx(m));
+                return {fix, score: base+fix.length+finishHeuristic(c)};
+            });
+            fixes.sort((a, b) => a.score-b.score || a.fix.length-b.fix.length);
+            for (const {fix, score} of fixes) {
+                if (Date.now()-t0>opt.postTimeLimit) break;
+                if (fix.join(" ")==r.fix.join(" ")) continue;
+                const xs = xdPairCount(fix);
+                const kind = r.fe==8 && xs==2 ? "pseudo" : (r.e==drAxis ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                if (!opt.types[kind]) continue;
+                const r2 = {...r, fix, xs, kind, total: base+fix.length, alt: true};
+                const g = groupOf(r2);
+                const kth = kthOf(g);
+                if (score-SLACK-2>=kth) continue;     // 下限から見て上位に入らない(開始の半回転の合流の分も余裕をみる)
+                const limit = Math.min(opt.finishMaxDepth, kth-r2.total+SLACK-1);
+                if (limit<0) continue;
+                // EDH で見つかる形(EO を保つ手だけで DR)は除く
+                if (Cs && xdEDHFindable(X, Cs.C, [...r.seo, ...(r.rzpMoves || []), ...r.xsMoves, ...fix], r.c, opt.edhEOMaxDepth-r.pre.length)) continue;
+                const dr = makeDR(r2);
+                if (!dr) continue;
+                const finish = searchFinish(scramble, dr, limit);
+                if (finish) offer(g, r2, dr, finish);
+            }
+        }
+    }
+    const top = {};
+    for (const [k, g] of groups) top[k] = g.list;
+
+    // 送る(解の短い順)
+    const chosen = Object.values(top).flat().sort((a, b) => a.num-b.num || a.r.total-b.r.total);
+    let posted = 0;
+    for (const {r, dr, finish} of chosen) {
+        posted++;
+        const route = {
+            id: "x"+posted, seoId: r.seoId,
+            side: r.side, c: r.c, e: r.e, mis: r.mis, kind: r.kind, P: r.P, fe: r.fe, xs: r.xs,
+            seo: r.seo, pre: r.pre, fromEO: r.fromEO, xsMoves: r.xsMoves, fix: r.fix, total: r.total,
+            rzpMoves: r.rzpMoves, rzpDRM: r.rzpDRM, trigger: r.trigger, xsSide: r.xsSide || r.side,
+            fixSide: r.fixSide || r.xsSide || r.side,
+            htrMoves: r.htrMoves || [], late: !!r.late,
+        };
+        post({type: "xdr", route, dr, finish: finish || null});
+    }
+    return posted;
+}
+
 onmessage = e => {
     const data = e.data;
+    if (data.ProbSetting) {
+        probSetting = data.ProbSetting;
+    }
 
     const eos = searchEO(data.scramble, data.EOMaxDepth, data.EONiss, data.EOMaxNumber);
     let rzps;
     if (data.RZPUse) {
-        rzps = searchRZP(data.scramble, eos, data.RZPMaxDepth, data.RZPNiss, data.RZPMaxNumber, data.SpecialRZPTypes);
+        rzps = searchRZP(data.scramble, eos, data.RZPMaxDepth, data.RZPNiss, data.RZPMaxNumber, data.SpecialRZPTypes, data.ProbFilter);
     } else {
         // searchDR はRZPが完了していることに依存していない。
         rzps = [];
         for (let eo of eos) {
             for (let axis of ["U/D", "F/B", "R/L"]) {
                 if (axis!=eo.axis) {
-                    rzps.push(new RZP(data.scramble, eo, axis, [], [], true));
+                    const rzp = new RZP(data.scramble, eo, axis, [], [], true);
+                    if (applyProbFilter(rzp, data.ProbFilter)) {
+                        rzps.push(rzp);
+                    }
                 }
             }
         }
     }
-    searchDR(data.scramble, rzps, data.DRMaxDepth, data.DRNiss, data.DRMaxNumber, data.finishMaxDepth, data.RestrictTriggerForm, data.DRCases);
+    searchDR(data.scramble, rzps, data.DRMaxDepth, data.DRNiss, data.DRMaxNumber, data.finishMaxDepth, data.RestrictTriggerForm, data.DRCases, data.MoveFilter);
 
+    // DR-fe / wrong-axis / pseudo DR (EDH 以外のルート)
+    if (data.XDR && data.XDR.use) {
+        post({type: "xdr_start"});
+        flushPost();
+        const opt = {
+            ...data.XDR,
+            seoMaxNumber: data.XDR.seoMaxNumber || 400,
+            switchStarts: 60,
+            switchPerStart: 12,
+            lateStates: 80,
+            latePerState: 12,
+            lateHtrDepth: 10,
+            lateFixDepth: 6,
+            fixMaxDepth: 8,
+            partialPerSEO: 3,
+            altExtra: 2,            // スライス修正を最短 +2 手まで
+            altPerLeaf: 5000,       // 1つの DR-Xs で、長さごとに試すスライス修正の数
+            postTimeLimit: 7000,
+            postCands: 1500,        // 種類ごとに finish を調べる候補の数(DR の短い順)
+            timeLimit: 15000,
+            edhEOMaxDepth: data.EOMaxDepth,
+            finishMaxDepth: data.finishMaxDepth,
+            drCases: data.XDR.drCases || data.DRCases,
+        };
+        // 失敗しても EDH の結果と終了の通知は必ず返す
+        try {
+            const results = searchXDR(data.scramble, opt, eos);
+            let all = results;
+            if (opt.lateFix) {
+                const late = searchLateFix(data.scramble, results, opt);
+                all = [...results, ...late];
+            }
+            const posted = postXDR(data.scramble, all, opt, results.seos, results.partials);
+            post({type: "xdr_end", found: results.length, posted, timedOut: !!results.timedOut});
+        } catch (err) {
+            post({type: "xdr_end", found: 0, posted: 0, timedOut: false, error: String(err)});
+        }
+    }
+
+    flushPost();
     postMessage({
         type: "end",
     });

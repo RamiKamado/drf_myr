@@ -8,651 +8,1056 @@
     <title>FMC DR Finder</title>
     <link rel="stylesheet" href="bulma.min.css">
     <style>
-      address {
-        text-align: right;
+      /*
+        VOICE: 道具。数字と手順が主役で、装飾は最小限。
+        IDEA: 競技用の記録用紙。左に条件、右に結果の一覧。
+        LAYOUT: PC(1024px以上)は左に入力と設定(固定・個別スクロール)、右に結果。
+                スマホは縦1列、設定はグループごとに折りたたみ、Start/Stop は画面下に固定。
+      */
+      :root {
+        color-scheme: light;
+        --bg: #eef1f5;
+        --card: #ffffff;
+        --ink: #17202b;
+        --muted: #5d6877;
+        --line: #d8dee7;
+        --soft: #f5f7fa;
+        --accent: #2457d6;
+        --accent-soft: #e7eefc;
+        --bar-h: 62px;
       }
-      .finish {
-        border-bottom: solid 1px rgb(74, 74, 74);
+      * { box-sizing: border-box; min-width: 0; }
+      html { background: var(--bg); }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--ink);
+        font: 15px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Noto Sans JP", sans-serif;
+        overflow-x: clip;
+        padding-bottom: calc(var(--bar-h) + env(safe-area-inset-bottom));
       }
-      .key {
-        width: 3em;
-        font-weight: bold;
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+      .app-header {
+        background: #142131;
+        color: #fff;
+        padding: 12px max(16px, 2vw);
+        display: flex;
+        flex-wrap: wrap;
+        align-items: baseline;
+        gap: 4px 14px;
       }
-      @media screen and (max-width: 768px) {
-        .field.is-horizontal {
-          flex-direction: column;
+      .app-header h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: .01em; color: #fff; }
+      .app-header p { margin: 0; font-size: 13px; color: #b9c4d3; }
+
+      .layout {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr);
+        gap: 14px;
+        padding: 14px max(12px, 2vw);
+        max-width: 1680px;
+        margin: 0 auto;
+      }
+      @media (min-width: 1024px) {
+        .layout { grid-template-columns: 410px minmax(0, 1fr); align-items: start; gap: 18px; }
+        .side {
+          position: sticky;
+          top: 14px;
+          max-height: calc(100vh - 28px - var(--bar-h));
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding-right: 4px;
         }
-        .field-label,
-        .field-label.is-normal {
-          padding-top: 0;
-          margin-bottom: 0.25rem;
-          text-align: left;
-          flex-grow: 0;
-        }
-        #list_dialog {
-          width: 95vw;
-          max-height: 85svh;
-          padding: 0.75rem;
-          border-radius: 2px;
-        }
       }
-      #canvas {
-        max-width: 100%;
-        height: auto;
+      .side, .results { display: flex; flex-direction: column; gap: 14px; }
+
+      .card {
+        background: var(--card);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        padding: 14px 16px;
       }
-      #drs {
-        overflow-wrap: anywhere;
+      .card-head {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        margin-bottom: 8px;
       }
-      #solution_pre {
-        white-space: pre-wrap;
-        overflow-wrap: anywhere;
-      }
+      .card-head h2 { margin: 0; font-size: 15px; font-weight: 700; }
     </style>
-    <script defer src="script.js?v=20250225"></script>
   </head>
   <body>
-    <section class="section">
-      <div class="container content">
-        <h1>FMC DR Finder</h1>
-        <p>
-          <a href="../">ルービックキューブ関連</a> &gt; FMC DR Finder
-        </p>
-        <p>
-          This tool finds DRs (Domino Reductions) and their optimal (using DR moves) solution.
-        </p>
-        <hr>
-        <p>
-          <details>
-            <summary>Settings</summary>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">EO max depth</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="eo_max_depth">
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">EO max number</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="eo_max_number">
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">EO NISS</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="eo_niss">
-                        <option value="never">never</option>
-                        <option value="before">before only</option>
-                        <option value="always">always</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">RZP</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="rzp_use">
-                      Use. Human findalbe DRs more likey.
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Special RZP</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_6e4c">
-                      6e4c: R U2 L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_8e7c">
-                      8e7c: R U L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_8e8c">
-                      8e8c: R L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e7c">
-                      4e7c: R U D2 R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_6e3c">
-                      6e3c: R U D2 L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e5c_1">
-                      4e5c: R U F2 R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e5c_2">
-                      4e5c: R U' F2 R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e5c_3">
-                      4e5c: R F2 U R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e5c_4">
-                      4e5c: R F2 U' R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e6c_1">
-                      4e6c: R U D R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e6c_2">
-                      4e6c: R U' D R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_1">
-                      4e3c: R U' F2 B2 L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_2">
-                      4e3c: R U L D2 L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_3">
-                      4e3c: R F2 B2 U' L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_4">
-                      4e3c: R U L U2 R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_5">
-                      4e3c: R U F2 D2 L
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_6">
-                      4e3c: R D' R U' R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_7">
-                      4e3c: R F2 R D R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_8">
-                      4e3c: R U F2 U2 R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_9">
-                      4e3c: R U2 B2 U R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_10">
-                      4e3c: R U2 L U R
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="special_rzp_4e3c_11">
-                      4e3c: R' U' R' U' R
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div id="rzp" class="mb-3">
-              <div class="field is-horizontal">
-                <div class="field-label is-normal">
-                  <label class="label">EO+RZP max depth</label>
-                </div>
-                <div class="field-body">
-                  <div class="field">
-                    <div class="control">
-                      <div class="select">
-                        <select id="rzp_max_depth">
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="field is-horizontal">
-                <div class="field-label is-normal">
-                  <label class="label">RZP max number</label>
-                </div>
-                <div class="field-body">
-                  <div class="field">
-                    <div class="control">
-                      <div class="select">
-                        <select id="rzp_max_number">
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-              <div class="field is-horizontal">
-                <div class="field-label is-normal">
-                  <label class="label">RZP NISS</label>
-                </div>
-                <div class="field-body">
-                  <div class="field">
-                    <div class="control">
-                      <div class="select">
-                        <select id="rzp_niss">
-                          <option value="never">never</option>
-                          <option value="before">before only</option>
-                          <option value="always">always</option>
-                        </select>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">EO+RZP+DR max depth</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="dr_max_depth">
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">DR max number</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="dr_max_number">
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">DR NISS</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="dr_niss">
-                        <option value="never">never</option>
-                        <option value="before">before only</option>
-                        <option value="always">always</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Restrict DR trigger</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="restrict_trigger_form">
-                      Use. Restrict RZP to DR to [DR move*]+[DR trigger] form.
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Shortest DR only</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="show_shortest_dr_only">
-                      Show only the shortest RZP-to-DR case(s) for each RZP.
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Hide redundant EO</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="hide_redundant_eo">
-                      Use. If an axis has an EO of ≤4 moves, hide 5-move EOs on that axis.
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">DR case</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_0c0">
-                      0c0
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_0c3">
-                      0c3
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_0c4">
-                      0c4
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4a1">
-                      4a1
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4a2">
-                      4a2
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4a3">
-                      4a3
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4a4">
-                      4a4
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4b2">
-                      4b2
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4b3">
-                      4b3
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4b4">
-                      4b4
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_4b5">
-                      4b5
-                    </label>
-                  </div>
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_2c3">
-                      2c3
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_2c4">
-                      2c4
-                    </label>
-                    <label class="checkbox">
-                      <input type="checkbox" id="dr_case_2c5">
-                      2c5
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Best per EO</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="show_best_per_eo">
-                      Show Best Solutions of each EO
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Best per EO+RZP</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <label class="checkbox">
-                      <input type="checkbox" id="show_best_per_eo_rzp">
-                      Show Best Solutions of each EO+RZP
-                    </label>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label">Finish max depth</label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <div class="select">
-                      <select id="finish_max_depth">
-                      </select>
-                    </div>
-                  </div>
-                </div>
-              </div>
-            </div>
-            <div class="field is-horizontal">
-              <div class="field-label is-normal">
-                <label class="label"></label>
-              </div>
-              <div class="field-body">
-                <div class="field">
-                  <div class="control">
-                    <button id="reset" class="button is-primary">Reset</button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          </details>
-        </p>
-        <div class="mb-2" style="display: flex; justify-content: space-between">
-          <div class="cell">Scramble (+ part of your solution):</div>
-          <div class="cell has-text-right"><button id="random" class="button is-small is-primary">Random</button></div>
-        </div>
-        <p>
+    <header class="app-header">
+      <h1>FMC DR Finder</h1>
+      <p>Finds DRs (Domino Reductions) and their optimal solution using DR moves.</p>
+    </header>
+
+    <div class="layout">
+      <aside class="side">
+        <style>
+          #input { font-size: 16px; min-height: 96px; resize: vertical; }
+          .keyboard { margin-top: 8px; }
+          .keyboard summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 4px 0; }
+          .keyrow { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; margin-top: 6px; }
+          .key {
+            min-height: 40px;
+            border: 1px solid var(--line);
+            background: var(--soft);
+            border-radius: 6px;
+            font: 600 15px/1 inherit;
+            font-family: inherit;
+            color: var(--ink);
+            cursor: pointer;
+          }
+          .key:active { background: var(--accent-soft); }
+          .actions { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+          .btn-main { flex: 1 1 auto; min-height: 44px; font-weight: 700; }
+          #progress { flex: 1 1 100%; margin: 0; }
+          #progress progress { margin: 0; }
+          .actions:has(#progress[style*="block"]) #progress { flex-basis: 40%; }
+          #parse { margin: 12px 0 0; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+          #parse #scramble { color: var(--ink); font-weight: 700; }
+          #visualize { margin: 8px 0 0; }
+          #canvas { max-width: 100%; height: auto; }
+        </style>
+        <section class="card">
+          <div class="card-head">
+            <h2>Scramble <span class="has-text-weight-normal" style="color: var(--muted); font-size: 13px">(+ part of your solution)</span></h2>
+            <button id="random" class="button is-small is-light">Random</button>
+          </div>
           <textarea id="input" class="textarea" placeholder="R' U' F R' D F2 D F2 L2 U R2 U' F2 R2 U' R2 F' D2 L2 U L2 R U2 B2 R' U' F
 
 (L U' F) // EO (F/B) (3/3)" rows="3"></textarea>
-        </p>
-        <p>
-          <details>
+          <details class="keyboard">
             <summary>Keyboard</summary>
-            <div class="mt-4" style="box-sizing: border-box">
-              <div class="mb-2">
-                <button class="key button is-small is-primary">F</button>
-                <button class="key button is-small is-primary">B</button>
-                <button class="key button is-small is-primary">R</button>
-                <button class="key button is-small is-primary">L</button>
-                <button class="key button is-small is-primary">U</button>
-                <button class="key button is-small is-primary">D</button>
+            <div class="keyrow"><button type="button" class="key">F</button><button type="button" class="key">B</button><button type="button" class="key">R</button><button type="button" class="key">L</button><button type="button" class="key">U</button><button type="button" class="key">D</button></div>
+            <div class="keyrow"><button type="button" class="key">F2</button><button type="button" class="key">B2</button><button type="button" class="key">R2</button><button type="button" class="key">L2</button><button type="button" class="key">U2</button><button type="button" class="key">D2</button></div>
+            <div class="keyrow"><button type="button" class="key">F'</button><button type="button" class="key">B'</button><button type="button" class="key">R'</button><button type="button" class="key">L'</button><button type="button" class="key">U'</button><button type="button" class="key">D'</button></div>
+            <div class="keyrow"><button type="button" class="key">(</button><button type="button" class="key">)</button><button type="button" class="key">//</button><button type="button" class="key">←</button></div>
+          </details>
+          <div class="actions">
+            <button id="start" class="button is-link btn-main">Start</button>
+            <button id="stop" class="button is-danger btn-main" style="display: none">Stop</button>
+            <div id="progress" style="display: none">
+              <progress class="progress is-link is-small" max="100"></progress>
+            </div>
+          </div>
+          <p id="parse" style="display: none">
+            Parsed scramble: <span id="scramble"></span>
+          </p>
+          <p id="visualize" style="display: none">
+            <canvas id="canvas" width="350" height="150"></canvas>
+          </p>
+        </section>
+
+        <style>
+          .settings { padding: 4px 0; }
+          .group { border-top: 1px solid var(--line); }
+          .group:first-of-type { border-top: 0; }
+          .group > summary {
+            list-style: none;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            gap: 8px;
+            padding: 12px 16px;
+            font-weight: 700;
+            min-height: 44px;
+          }
+          .group > summary::-webkit-details-marker { display: none; }
+          .group > summary::after { content: "＋"; color: var(--muted); font-weight: 400; }
+          .group[open] > summary::after { content: "－"; }
+          .group > summary small { font-weight: 400; color: var(--muted); font-size: 12px; margin-left: auto; margin-right: 8px; }
+          .group-body { padding: 0 16px 14px; display: flex; flex-direction: column; gap: 12px; }
+
+          .matrix {
+            display: grid;
+            grid-template-columns: 84px repeat(3, minmax(0, 1fr));
+            gap: 6px 8px;
+            align-items: center;
+          }
+          .matrix .mh { font-size: 11px; color: var(--muted); text-align: center; }
+          .matrix .ml { font-size: 13px; font-weight: 600; line-height: 1.2; }
+          .matrix .ml small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
+          #rzp { display: contents; }
+          .matrix .na { text-align: center; color: #b4bcc8; }
+          .select.is-fullwidth select { width: 100%; }
+          @media (max-width: 600px) {
+            .matrix { grid-template-columns: 52px repeat(3, minmax(0, 1fr)); gap: 6px; }
+            .matrix .select.is-small select { padding-left: .55em; padding-right: 1.7em; }
+            .matrix .ml small { font-size: 10px; word-break: break-all; }
+            .matrix .select.is-small:not(.is-multiple):not(.is-loading)::after { right: .7em; }
+          }
+
+          .check { display: flex; gap: 10px; align-items: flex-start; cursor: pointer; line-height: 1.35; }
+          .check input { margin-top: 3px; width: 18px; height: 18px; flex: none; accent-color: var(--accent); }
+          .check b { display: block; font-size: 14px; }
+          .check small { display: block; color: var(--muted); font-size: 12.5px; }
+
+          .chip-group { display: grid; grid-template-columns: 46px minmax(0, 1fr); gap: 6px; align-items: start; }
+          .chip-head { font-size: 12px; font-weight: 700; color: var(--muted); padding-top: 7px; }
+          .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+          .chip { display: inline-flex; cursor: pointer; position: relative; }
+          .chip input { position: absolute; opacity: 0; pointer-events: none; }
+          .chip span {
+            border: 1px solid var(--line);
+            background: var(--soft);
+            border-radius: 999px;
+            padding: 5px 11px;
+            font-size: 13px;
+            white-space: nowrap;
+            min-height: 32px;
+            display: inline-flex;
+            align-items: center;
+          }
+          .chip input:checked + span { background: var(--accent); border-color: var(--accent); color: #fff; }
+          .chip input:focus-visible + span { outline: 2px solid var(--accent); outline-offset: 2px; }
+          .sub { font-size: 12px; color: var(--muted); margin: 0; }
+          .inline-selects { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 8px; }
+          .settings-foot { padding: 4px 16px 14px; }
+          .field-label-s { margin: 0 0 6px; font-size: 14px; font-weight: 700; }
+          .xdr-settings { display: flex; flex-direction: column; gap: 12px; }
+          .xdr-settings.is-off { opacity: .5; }
+          .group-xdr > summary { box-shadow: inset 4px 0 0 #6b3fb8; }
+          .group-htr > summary { box-shadow: inset 4px 0 0 #b45309; }
+          .xtrig-list { display: flex; flex-direction: column; gap: 6px; }
+          .xtrig-list .chip-group { grid-template-columns: 52px minmax(0, 1fr); }
+          .chip-fe input:checked + span { background: #0b7a6e; border-color: #0b7a6e; }
+          .chip-wrong input:checked + span { background: #b3261e; border-color: #b3261e; }
+          .chip-pseudo input:checked + span { background: #6b3fb8; border-color: #6b3fb8; }
+          .chip-eofree input:checked + span { background: #9a5b00; border-color: #9a5b00; }
+          .field-label-s span { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+        </style>
+        <section id="settings_panel" class="card settings" style="padding: 0" aria-label="Settings">
+          <div class="settings-head">
+            <h2>Settings</h2>
+            <button type="button" id="settings_close" class="button is-light" aria-label="設定を閉じる">閉じる</button>
+          </div>
+          <details class="group" data-desktop-open>
+            <summary>Search <small>depth / number / NISS</small></summary>
+            <div class="group-body">
+              <label class="check">
+                <input type="checkbox" id="rzp_use">
+                <span><b>Use RZP</b><small>Human findable DRs more likely.</small></span>
+              </label>
+              <div class="matrix">
+                <div></div>
+                <div class="mh">Max depth</div>
+                <div class="mh">Max number</div>
+                <div class="mh">NISS</div>
+
+                <div class="ml">EO</div>
+                <div class="select is-small is-fullwidth"><select id="eo_max_depth"></select></div>
+                <div class="select is-small is-fullwidth"><select id="eo_max_number"></select></div>
+                <div class="select is-small is-fullwidth"><select id="eo_niss">
+                  <option value="never">never</option>
+                  <option value="before">before</option>
+                  <option value="always">always</option>
+                </select></div>
+
+                <div id="rzp">
+                  <div class="ml">RZP<small>EO+RZP</small></div>
+                  <div class="select is-small is-fullwidth"><select id="rzp_max_depth"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="rzp_max_number"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="rzp_niss">
+                    <option value="never">never</option>
+                    <option value="before">before</option>
+                    <option value="always">always</option>
+                  </select></div>
+                </div>
+
+                <div class="ml">DR<small>EO+RZP+DR</small></div>
+                <div class="select is-small is-fullwidth"><select id="dr_max_depth"></select></div>
+                <div class="select is-small is-fullwidth"><select id="dr_max_number"></select></div>
+                <div class="select is-small is-fullwidth"><select id="dr_niss">
+                  <option value="never">never</option>
+                  <option value="before">before</option>
+                  <option value="always">always</option>
+                </select></div>
+
+                <div class="ml">Finish</div>
+                <div class="select is-small is-fullwidth"><select id="finish_max_depth"></select></div>
+                <div class="na">–</div>
+                <div class="na">–</div>
               </div>
-              <div class="mb-2">
-                <button class="key button is-small is-primary">F2</button>
-                <button class="key button is-small is-primary">B2</button>
-                <button class="key button is-small is-primary">R2</button>
-                <button class="key button is-small is-primary">L2</button>
-                <button class="key button is-small is-primary">U2</button>
-                <button class="key button is-small is-primary">D2</button>
+              <p class="sub">Max number “All” shows every result within the max depth (it can take long).</p>
+            </div>
+          </details>
+
+          <details class="group">
+            <summary>Special RZP <small>extra RZP cases</small></summary>
+            <div class="group-body">
+            <div class="chip-group">
+              <div class="chip-head">6e4c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_6e4c"><span>R U2 L</span></label>
               </div>
-              <div class="mb-2">
-                <button class="key button is-small is-primary">F'</button>
-                <button class="key button is-small is-primary">B'</button>
-                <button class="key button is-small is-primary">R'</button>
-                <button class="key button is-small is-primary">L'</button>
-                <button class="key button is-small is-primary">U'</button>
-                <button class="key button is-small is-primary">D'</button>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">8e7c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_8e7c"><span>R U L</span></label>
               </div>
-              <div class="mb-2">
-                <button class="key button is-small is-primary">(</button>
-                <button class="key button is-small is-primary">)</button>
-                <button class="key button is-small is-primary">//</button>
-                <button class="key button is-small is-primary">←</button>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">8e8c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_8e8c"><span>R L</span></label>
+              </div>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">4e7c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_4e7c"><span>R U D2 R</span></label>
+              </div>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">6e3c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_6e3c"><span>R U D2 L</span></label>
+              </div>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">4e5c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_4e5c_1"><span>R U F2 R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e5c_2"><span>R U' F2 R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e5c_3"><span>R F2 U R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e5c_4"><span>R F2 U' R</span></label>
+              </div>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">4e6c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_4e6c_1"><span>R U D R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e6c_2"><span>R U' D R</span></label>
+              </div>
+            </div>
+            <div class="chip-group">
+              <div class="chip-head">4e3c</div>
+              <div class="chips">
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_1"><span>R U' F2 B2 L</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_2"><span>R U L D2 L</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_3"><span>R F2 B2 U' L</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_4"><span>R U L U2 R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_5"><span>R U F2 D2 L</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_6"><span>R D' R U' R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_7"><span>R F2 R D R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_8"><span>R U F2 U2 R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_9"><span>R U2 B2 U R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_10"><span>R U2 L U R</span></label>
+              <label class="chip"><input type="checkbox" id="special_rzp_4e3c_11"><span>R' U' R' U' R</span></label>
+              </div>
+            </div>
+            </div>
+          </details>
+
+          <details class="group">
+            <summary>DR <small>trigger / cases</small></summary>
+            <div class="group-body">
+              <label class="check">
+                <input type="checkbox" id="restrict_trigger_form">
+                <span><b>Restrict DR trigger</b><small>Restrict RZP to DR to [DR move*]+[DR trigger] form.</small></span>
+              </label>
+              <div>
+                <p class="sub" style="margin-bottom: 6px">DR case (HTR subset) to show</p>
+                <div style="display: flex; flex-direction: column; gap: 6px">
+            <div class="chips">
+              <label class="chip"><input type="checkbox" id="dr_case_0c0"><span>0c0</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_0c3"><span>0c3</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_0c4"><span>0c4</span></label>
+            </div>
+            <div class="chips">
+              <label class="chip"><input type="checkbox" id="dr_case_4a1"><span>4a1</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4a2"><span>4a2</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4a3"><span>4a3</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4a4"><span>4a4</span></label>
+            </div>
+            <div class="chips">
+              <label class="chip"><input type="checkbox" id="dr_case_4b2"><span>4b2</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4b3"><span>4b3</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4b4"><span>4b4</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_4b5"><span>4b5</span></label>
+            </div>
+            <div class="chips">
+              <label class="chip"><input type="checkbox" id="dr_case_2c3"><span>2c3</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_2c4"><span>2c4</span></label>
+              <label class="chip"><input type="checkbox" id="dr_case_2c5"><span>2c5</span></label>
+            </div>
+                </div>
               </div>
             </div>
           </details>
-        </p>
-        <p>
-          <button id="start" class="button is-primary">Start</button>
-          <button id="stop" class="button is-danger" style="display: none">Stop</button>
-        </p>
-        <p id="parse" style="display: none">
-          Parsed scramble: <span id="scramble" class="has-text-weight-bold"></span><br>
-        </p>
-        <p id="visualize" style="display: none">
-          <canvas id="canvas" width="350" height="150"></canvas>
-        </p>
-        <p id="progress" style="display: none">
-          <progress class="progress is-primary is-small" max="100"></progress>
-        </p>
-        <p>
-          <div id="eo_depth" style="display: none">
-            EO depth: <span id="eo_depth_num"></span>
+
+          <details class="group group-xdr">
+            <summary>Non-EDH DR <small>DR-fe / wrong-axis / pseudo</small></summary>
+            <div class="group-body">
+              <label class="check">
+                <input type="checkbox" id="xdr_use">
+                <span><b>Search non-EDH routes</b><small>EDH の探索のあとに、Slice EO から DR-Xs を経由する DR を探します(数秒かかります)。</small></span>
+              </label>
+              <div id="xdr_body" class="xdr-settings">
+                <div>
+                  <p class="sub" style="margin-bottom: 6px">Route types</p>
+                  <div class="chips">
+                    <label class="chip chip-fe"><input type="checkbox" id="xdr_type_fe"><span>DR-fe</span></label>
+                    <label class="chip chip-wrong"><input type="checkbox" id="xdr_type_wrong"><span>wrong-axis</span></label>
+                    <label class="chip chip-pseudo"><input type="checkbox" id="xdr_type_pseudo"><span>pseudo DR</span></label>
+                    <label class="chip chip-eofree"><input type="checkbox" id="xdr_type_eofree"><span>EO-free</span></label>
+                  </div>
+                </div>
+                <div class="matrix xdr-matrix">
+                  <div></div>
+                  <div class="mh">Max depth</div>
+                  <div class="mh">Max number</div>
+                  <div class="mh">NISS</div>
+
+                  <div class="ml">sEO<small>Slice EO</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_seo_depth" aria-label="sEO max depth"></select></div>
+                  <div class="na">–</div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_niss" aria-label="NISS">
+                    <option value="normal">normal</option>
+                    <option value="inverse">inverse</option>
+                    <option value="both">both</option>
+                  </select></div>
+
+                  <div class="ml">RZP-Xs<small>total</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_rzp_depth" aria-label="RZP-Xs max depth"></select></div>
+                  <div class="na">–</div>
+                  <div class="na">–</div>
+
+                  <div class="ml">DR-Xs<small>total</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_xs_depth" aria-label="DR-Xs max depth"></select></div>
+                  <div class="na">–</div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_switch" aria-label="NISS after RZP-Xs" title="RZP-Xs の後に反対側(NISS)で DR-Xs を探すか">
+                    <option value="never">never</option>
+                    <option value="switch">RZP後</option>
+                  </select></div>
+
+                  <div class="ml">DR<small>total</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_dr_depth" aria-label="DR max depth"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_max_number" aria-label="Max number per type"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_fix_niss" aria-label="NISS after DR-Xs" title="DR-Xs の後に反対側(NISS)でスライス修正(DR)も探すか">
+                    <option value="never">never</option>
+                    <option value="switch">DR-Xs後</option>
+                  </select></div>
+                </div>
+                <div>
+                  <p class="sub" style="margin-bottom: 6px">RZP-Xs の DR-○c○e / DR trigger(fe は無視)</p>
+                  <label class="check" style="margin-bottom: 8px">
+                    <input type="checkbox" id="xdr_restrict">
+                    <span><b>Restrict DR trigger</b><small>RZP-Xs → DR-Xs を [DR moves] + [選んだトリガー] の形に限る。</small></span>
+                  </label>
+                  <div class="xtrig-list">
+                  <div class="chip-group">
+                    <div class="chip-head">標準</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_0e0c"><span>0c0e · なし</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e4c"><span>4c4e · R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_2e3c"><span>3c2e · R U R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_2e4c"><span>4c2e · R U2 R</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">4c6e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_6e4c"><span>4c6e · R U2 L</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">7c8e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_8e7c"><span>7c8e · R U L</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">8c8e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_8e8c"><span>8c8e · R L</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">7c4e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e7c"><span>7c4e · R U D2 R</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">3c6e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_6e3c"><span>3c6e · R U D2 L</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">5c4e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e5c_1"><span>5c4e · R U F2 R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e5c_2"><span>5c4e · R U' F2 R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e5c_3"><span>5c4e · R F2 U R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e5c_4"><span>5c4e · R F2 U' R</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">6c4e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e6c_1"><span>6c4e · R U D R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e6c_2"><span>6c4e · R U' D R</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">3c4e</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_1"><span>3c4e · R U' F2 B2 L</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_2"><span>3c4e · R U L D2 L</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_3"><span>3c4e · R F2 B2 U' L</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_4"><span>3c4e · R U L U2 R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_5"><span>3c4e · R U F2 D2 L</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_6"><span>3c4e · R D' R U' R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_7"><span>3c4e · R F2 R D R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_8"><span>3c4e · R U F2 U2 R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_9"><span>3c4e · R U2 B2 U R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_10"><span>3c4e · R U2 L U R</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_trig_4e3c_11"><span>3c4e · R' U' R' U' R</span></label>
+                    </div>
+                  </div>
+                  <div class="chip-group">
+                    <div class="chip-head">その他</div>
+                    <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_trig_other"><span>一覧にないDRM</span></label>
+                    </div>
+                  </div>
+                  </div>
+                </div>
+                <div>
+                  <p class="sub" style="margin-bottom: 6px">DR case(qt)</p>
+                  <div style="display: flex; flex-direction: column; gap: 6px">
+                  <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_case_0c0"><span>0c0</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_0c3"><span>0c3</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_0c4"><span>0c4</span></label>
+                  </div>
+                  <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_case_4a1"><span>4a1</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4a2"><span>4a2</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4a3"><span>4a3</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4a4"><span>4a4</span></label>
+                  </div>
+                  <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_case_4b2"><span>4b2</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4b3"><span>4b3</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4b4"><span>4b4</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_4b5"><span>4b5</span></label>
+                  </div>
+                  <div class="chips">
+                    <label class="chip"><input type="checkbox" id="xdr_case_2c3"><span>2c3</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_2c4"><span>2c4</span></label>
+                    <label class="chip"><input type="checkbox" id="xdr_case_2c5"><span>2c5</span></label>
+                  </div>
+                  </div>
+                </div>
+                <div>
+                <p class="field-label-s">Max moves <span>(non-EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
+                <div class="move-limits">
+                  <label><span>HTR</span><div class="select is-small is-fullwidth"><select id="xdr_max_htr" aria-label="HTR 完成までの手数"></select></div></label>
+                  <label><span>LS</span><div class="select is-small is-fullwidth"><select id="xdr_max_ls" aria-label="LS(スケルトン)までの手数"></select></div></label>
+                  <label><span>finish</span><div class="select is-small is-fullwidth"><select id="xdr_max_fin" aria-label="解全体の手数"></select></div></label>
+                </div>
+              </div>
+                <label class="check">
+                  <input type="checkbox" id="xdr_late">
+                  <span><b>Slice fix after HTR</b><small>DR-Xs のまま(センターずれ・fe を残して)HTR を作り、その後でスライス修正するルートも探します。</small></span>
+                </label>
+                <label class="check">
+                  <input type="checkbox" id="xdr_use_eo">
+                  <span><b>Start from EDH EOs too</b><small>通常の EO から wrong-axis / pseudo DR / DR-fe を探します。</small></span>
+                </label>
+                <p class="sub">Max number は種類ごとの件数。EDH で見つかる形(EO → EO を保つ手で DR)は除きます。DR-Xs の NISS を「RZP後」にすると、RZP-Xs の後に反対側でも DR-Xs → DR を探します。DR の NISS を「DR-Xs後」にすると、DR-Xs の後に反対側でスライス修正(DR)も探します。</p>
+              </div>
+            </div>
+          </details>
+
+          <details class="group" data-desktop-open>
+            <summary>Filters <small>moves / probability / shortest</small></summary>
+            <div class="group-body">
+              <div>
+                <p class="field-label-s">Max moves <span>(EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
+                <div class="move-limits">
+                  <label><span>HTR</span><div class="select is-small is-fullwidth"><select id="max_htr" aria-label="HTR 完成までの手数"></select></div></label>
+                  <label><span>LS</span><div class="select is-small is-fullwidth"><select id="max_ls" aria-label="LS(スケルトン)までの手数"></select></div></label>
+                  <label><span>finish</span><div class="select is-small is-fullwidth"><select id="max_fin" aria-label="解全体の手数"></select></div></label>
+                </div>
+              </div>
+
+              <div>
+                <p class="field-label-s">DR probability <span>(RZP badges and filter)</span></p>
+                <div class="inline-selects">
+                  <div class="select is-small is-fullwidth"><select id="prob_filter_mode" aria-label="Moves and method">
+                    <option value="7_pair">7手以内: ペア数</option>
+                    <option value="7_arm">7手以内: ペア数＋ARM</option>
+                    <option value="6_pair">6手以内: ペア数</option>
+                    <option value="6_arm">6手以内: ペア数＋ARM</option>
+                    <option value="5_arm">5手以内: ペア数＋ARM (実測)</option>
+                  </select></div>
+                  <div class="select is-small is-fullwidth"><select id="prob_filter_threshold" aria-label="Threshold"></select></div>
+                </div>
+                <p class="sub" style="margin-top: 6px">Badges show the probability for the moves chosen here. 6・7手は10%刻み(≥50% など)、5手は実測値です。</p>
+              </div>
+              <label class="check">
+                <input type="checkbox" id="prob_filter_use">
+                <span><b>Filter by DR probability</b><small>Show only RZPs that reach the threshold (normal or inverse).</small></span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="show_shortest_dr_only">
+                <span><b>Shortest DR only</b><small>Show only the shortest RZP-to-DR case(s) for each RZP.</small></span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="hide_redundant_eo">
+                <span><b>Hide redundant EO</b><small>If an axis has an EO of ≤4 moves, hide 5-move EOs on that axis.</small></span>
+              </label>
+            </div>
+          </details>
+
+          <details class="group">
+            <summary>Display <small>best per depth</small></summary>
+            <div class="group-body">
+              <label class="check">
+                <input type="checkbox" id="show_best_per_eo">
+                <span><b>Best per EO</b><small>Show the best solution for each EO length.</small></span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="show_best_per_eo_rzp">
+                <span><b>Best per EO+RZP</b><small>Show the best solution for each EO+RZP length.</small></span>
+              </label>
+            </div>
+          </details>
+
+          <div class="settings-foot">
+            <button id="reset" class="button is-small is-light">Reset settings</button>
           </div>
-          <div id="eo_number" style="display: none">
-            EO number: <span id="eo_number_num"></span><span id="eo_hidden_num"></span> (<span id="eo_number_depths"></span>)
-            <details id="eo_list_details" style="display: inline">
-              <summary>Show all</summary>
-              <ul id="eo_list_content"></ul>
-            </details>
+        </section>
+      </aside>
+
+      <main class="results">
+        <style>
+          .results .tag { height: auto; padding: .12em .5em; font-size: 12px; vertical-align: .08em; white-space: nowrap; }
+          #empty { color: var(--muted); }
+          #empty b { color: var(--ink); }
+          .status { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+          .status:empty { display: none; }
+          .status > div { overflow-wrap: anywhere; }
+          .status details { display: inline; }
+          .status details summary { display: inline; cursor: pointer; color: var(--accent); }
+          .status details[open] { display: block; }
+          .status details ul { list-style: none; margin: 6px 0 0; padding: 8px 10px; background: var(--soft); border-radius: 8px; max-height: 50vh; overflow-y: auto; font-size: 13px; }
+          .status details li { padding: 3px 0; border-bottom: 1px solid #e7ebf1; overflow-wrap: anywhere; }
+
+          #solution {
+            margin: 0;
+            background: #142131;
+            color: #fff;
+            border-radius: 10px 10px 0 0;
+            padding: 14px 16px;
+            display: flex;
+            flex-wrap: wrap;
+            align-items: baseline;
+            gap: 4px 12px;
+          }
+          #solution .label { font-size: 12px; color: #b9c4d3; width: 100%; }
+          #solution_moves { font-size: clamp(18px, 2.4vw, 24px); font-weight: 700; overflow-wrap: anywhere; }
+          #solution_moves_num {
+            font-size: 15px;
+            font-weight: 700;
+            background: #fff;
+            color: #142131;
+            border-radius: 999px;
+            padding: 1px 10px;
+          }
+          #copy_solution { margin-left: auto; }
+          #solution_pre {
+            margin: 0;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-top: 0;
+            border-radius: 0 0 10px 10px;
+            padding: 12px 16px;
+          }
+          .best-list ul { list-style: none; margin: 0; padding: 0; }
+          .best-list li { padding: 10px 0; border-top: 1px solid #edf0f4; }
+          .best-list li:first-child { border-top: 0; }
+          .best-list li p { margin: 0 0 4px; overflow-wrap: anywhere; }
+          .best-list li > p { margin: 0 0 8px; }
+
+          #drs_title { margin: 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; font-weight: 700; }
+          #drs {
+            margin: 0;
+            padding: 4px 16px 12px;
+            background: var(--card);
+            border: 1px solid var(--line);
+            border-top: 0;
+            border-radius: 0 0 10px 10px;
+            list-style: none;
+            overflow-wrap: anywhere;
+          }
+          #drs ul { list-style: none; margin: .35rem 0 0 .3rem; padding: 0 0 0 .85rem; border-left: 2px solid #e1e6ee; }
+          #drs li { margin: .55rem 0; line-height: 1.5; }
+          #drs > li { margin: 0; padding: .6rem 0; border-top: 1px solid #edf0f4; }
+          #drs > li:first-child { border-top: 0; }
+          #drs details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
+
+          /* ルートの各段: 1行目 = 手順・段階・手数・タグ / 2行目以降 = 情報(項目単位で折り返す) */
+          .node { display: flex; flex-direction: column; gap: 3px; }
+          .node-main { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+          .node .mv { font-weight: 700; font-size: 15.5px; line-height: 1.35; word-spacing: .08em; }
+          .node .mv-empty { color: #aab3bf; font-weight: 400; }
+          .node .kind {
+            font-size: 10.5px;
+            font-weight: 700;
+            letter-spacing: .06em;
+            text-transform: uppercase;
+            border-radius: 4px;
+            padding: 1px 6px;
+            line-height: 1.5;
+          }
+          .node-eo .kind { background: #e3ebfd; color: #1d47b0; }
+          .node-rzp .kind { background: #efe7fb; color: #5b34a0; }
+          .node-dr .kind { background: #dff3ef; color: #0b6c62; }
+          .node-htr .kind { background: #fdeedd; color: #9a4a06; }
+          .node-ls .kind, .node-lsfinish .kind { background: #e0f0fb; color: #0b5c8c; }
+          .slice-ins { background: #f1ecfb; border-bottom: 2px dotted #8b6cc9; border-radius: 3px; padding: 0 3px; white-space: nowrap; }
+          .results .tag.slice-tag { background: #f1ecfb; color: #5b34a0; }
+          .node-finish .kind { background: #e6e9ee; color: #2c3644; }
+          .node-meta b { color: var(--ink); font-weight: 700; }
+          .results .tag.subset { background: #fff; border: 1px solid #cfd6e0; color: var(--ink); font-variant-numeric: tabular-nums; }
+          .stage-group { display: flex; flex-direction: column; gap: 6px; }
+          .skeleton { margin-top: 4px; font-size: 13.5px; line-height: 1.6; overflow-wrap: anywhere; }
+          .skeleton .sk-label { display: inline-block; font-size: 11px; font-weight: 700; color: var(--muted); margin-right: 8px; }
+          .ins-mark { display: inline-block; min-width: 1.4em; text-align: center; font-weight: 800; color: #fff; background: #0e7490; border-radius: 4px; padding: 0 4px; margin: 0 2px; }
+
+          /* 経路の種類: EDH = 青、non-EDH = 紫系。種類ごとに色を分ける */
+          .route-badge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; border-radius: 4px; padding: 1px 7px; margin-right: 6px; vertical-align: .1em; }
+          .rb-edh { background: #e3ebfd; color: #1d47b0; }
+          .rb-xdr { background: #6b3fb8; color: #fff; }
+          .xdr-card { border-top: 4px solid #6b3fb8; }
+          .xdr-card .card-head { flex-wrap: wrap; }
+          .xdr-status { font-size: 13px; color: var(--muted); }
+          .xdr-flow { margin: -2px 0 8px; }
+          .xdr-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+          .xchip {
+            --k: #5d6877; --kbg: #eef1f5;
+            border: 1px solid var(--k); color: var(--k); background: #fff;
+            border-radius: 999px; padding: 3px 11px; font: 600 12.5px/1.4 inherit; font-family: inherit;
+            cursor: pointer; white-space: nowrap;
+          }
+          .xchip b { font-variant-numeric: tabular-nums; margin-left: 2px; }
+          .xchip.is-on { background: var(--k); color: #fff; }
+          .xchip:disabled { opacity: .4; cursor: default; }
+          span.xchip { cursor: default; }
+          .k-fe { --k: #0b7a6e; }
+          .k-wrong { --k: #b3261e; }
+          .k-pseudo { --k: #6b3fb8; }
+          .k-eofree { --k: #9a5b00; }
+          .k-late { --k: #0e7490; }
+          .node-slice .kind { background: #e0f2f7; color: #0e7490; text-transform: none; }
+          .xdr-list { list-style: none; margin: 0; padding: 0; }
+          .xdr-item { border-left: 4px solid var(--k); background: #fff; padding: 10px 0 12px 12px; border-top: 1px solid #edf0f4; }
+          .xdr-item:first-child { border-top: 0; }
+          .xdr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+          .xdr-num { margin-left: auto; font-size: 13px; color: var(--muted); white-space: nowrap; }
+          .xdr-num b { color: var(--ink); font-size: 15px; }
+          .move-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+          .move-limits label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
+          .xdr-solution { margin: 0 0 8px; font-weight: 700; font-size: 14.5px; overflow-wrap: anywhere; }
+          /* non-EDH のツリー(EDH と同じ形) */
+          #xdr_list { overflow-wrap: anywhere; }
+          #xdr_list ul { list-style: none; margin: .35rem 0 0 .3rem; padding: 0 0 0 .85rem; border-left: 2px solid #e1e6ee; }
+          #xdr_list li { margin: .55rem 0; line-height: 1.5; }
+          #xdr_list > li { margin: 0; padding: .6rem 0; border-top: 1px solid #edf0f4; }
+          #xdr_list > li:first-child { border-top: 0; }
+          #xdr_list > li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
+          .xdr-route { --k: #5d6877; border-left: 3px solid var(--k); padding: 2px 0 4px 10px; }
+          .xdr-none .sub { margin: 0; font-size: 12.5px; }
+          #xdr_best { margin-bottom: 12px; }
+          #xdr_best .xdr-item { border: 1px solid var(--line); border-left: 4px solid var(--k); border-radius: 8px; padding: 10px 10px 12px 12px; }
+          .xdr-best-label { margin: 0 0 4px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
+          .node-seo .kind, .node-mseo .kind { background: #e0f3f0; color: #0b6c62; }
+          .node-drs .kind, .node-drxs .kind { background: #f1ecfb; color: #5b34a0; }
+          .node-pseudodr .kind { background: #6b3fb8; color: #fff; }
+          .node-seo .kind, .node-mseo .kind, .node-drs .kind, .node-drxs .kind, .node-pseudodr .kind, .node-rzpxs .kind { text-transform: none; letter-spacing: .02em; }
+          .node-rzpxs .kind { background: #efe7fb; color: #5b34a0; }
+          .rb-htr { background: #b45309; color: #fff; }
+          .htr-card { border-top: 4px solid #b45309; }
+          .htr-item { --k: #b45309; }
+          .htr-item.is-ex { --k: #d97706; }
+          .k-op { --k: #15803d; }
+          .k-ex { --k: #c2410c; }
+          .k-pat { --k: #b45309; }
+          .xdr-dr { margin: 0 0 6px; font-size: 13.5px; color: var(--muted); overflow-wrap: anywhere; }
+          .xdr-dr b { color: var(--ink); }
+          .node .cnt { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--ink); }
+          .node-meta { display: flex; flex-wrap: wrap; font-size: 12.5px; color: var(--muted); line-height: 1.45; }
+          .node-meta > span { white-space: nowrap; }
+          .node-meta > span + span::before { content: "·"; margin: 0 .45em; color: #aab3bf; }
+          .node-sides {
+            display: grid;
+            grid-template-columns: max-content max-content max-content minmax(0, 1fr);
+            gap: 3px 10px;
+            align-items: center;
+            font-size: 12.5px;
+          }
+          .node-sides .side { display: contents; }
+          .node-sides .side > span { white-space: nowrap; }
+          .node-sides .side-name { color: var(--muted); font-size: 11.5px; }
+          .node-prog { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; }
+          .node-prog .arrow { color: #8a95a5; font-size: 12px; }
+          .node.is-special { background: #fff8e6; box-shadow: inset 3px 0 0 #f0b429; border-radius: 6px; padding: 4px 8px 5px 10px; }
+
+          .steps { display: flex; flex-direction: column; gap: 6px; }
+          .steps .node { background: var(--soft); border-radius: 8px; padding: 8px 10px; }
+          .steps .node.is-special { padding-left: 12px; }
+          .status details li { display: flex; flex-direction: column; gap: 4px; }
+          @media (max-width: 600px) {
+            #drs { font-size: 14px; padding: 2px 12px 10px; }
+            #drs ul { margin-left: .1rem; padding-left: .6rem; }
+            .node .mv { font-size: 15px; }
+            .node-sides { gap: 3px 8px; }
+            .card { padding: 12px 13px; }
+          }
+          footer { color: var(--muted); font-size: 12.5px; padding: 4px 2px 8px; }
+
+          /* EDH / non-EDH の切り替えタブ(上部に固定) */
+          .result-tabs {
+            position: sticky; top: 0; z-index: 20;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+            padding: 6px; margin: -6px -6px 0;
+            background: var(--bg);
+          }
+          .rtab {
+            --t: #2457d6; --tbg: #e7eefc;
+            display: flex; align-items: center; justify-content: center; gap: 10px;
+            min-height: 48px; padding: 6px 12px;
+            border: 1px solid var(--line); border-radius: 10px;
+            background: var(--card); color: var(--muted);
+            font: 700 15px/1.2 inherit; font-family: inherit; cursor: pointer;
+          }
+          .rtab-xdr { --t: #6b3fb8; --tbg: #f1ecfb; }
+          .rtab-htr { --t: #b45309; --tbg: #fdeedd; }
+
+          .rtab:hover { border-color: var(--t); }
+          .rtab.is-active { background: var(--t); border-color: var(--t); color: #fff; box-shadow: 0 2px 8px rgba(20, 33, 49, .12); }
+          .rtab:focus-visible { outline: 2px solid var(--t); outline-offset: 2px; }
+          .rtab-best {
+            min-width: 2.6em; padding: 2px 10px; border-radius: 999px;
+            background: var(--tbg); color: var(--t);
+            font-size: 16px; font-variant-numeric: tabular-nums; text-align: center;
+          }
+          .rtab.is-active .rtab-best { background: #fff; }
+          .rtab-best.is-muted { font-size: 13px; font-weight: 600; }
+          .tab-panel { display: flex; flex-direction: column; gap: 14px; }
+          .tab-panel[hidden] { display: none; }
+          footer p { margin: 0 0 4px; }
+        </style>
+        <div class="result-tabs" role="tablist" aria-label="Route type">
+          <button type="button" role="tab" id="tabbtn_edh" class="rtab rtab-edh is-active" aria-selected="true" aria-controls="tab_edh">
+            <span class="rtab-name">EDH</span>
+            <span class="rtab-best" id="tab_edh_best">—</span>
+          </button>
+          <button type="button" role="tab" id="tabbtn_xdr" class="rtab rtab-xdr" aria-selected="false" aria-controls="tab_xdr">
+            <span class="rtab-name">non-EDH</span>
+            <span class="rtab-best" id="tab_xdr_best">off</span>
+          </button>
+        </div>
+
+        <div id="tab_edh" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_edh">
+        <section class="card status-card">
+          <p id="empty">Enter a scramble and press <b>Start</b>. Results appear here as they are found.</p>
+          <div class="status">
+            <div id="eo_depth" style="display: none">
+              EO depth: <b id="eo_depth_num"></b>
+            </div>
+            <div id="eo_number" style="display: none">
+              EO number: <b id="eo_number_num"></b><span id="eo_hidden_num"></span> (<span id="eo_number_depths"></span>)
+              <details id="eo_list_details">
+                <summary>Show all</summary>
+                <ul id="eo_list_content"></ul>
+              </details>
+            </div>
+            <div id="rzp_depth" style="display: none">
+              EO+RZP depth: <b id="rzp_depth_num"></b>
+            </div>
+            <div id="rzp_number" style="display: none">
+              RZP number: <b id="rzp_number_num"></b><span id="rzp_hidden_num"></span>
+              <details id="rzp_list_details">
+                <summary>Show all</summary>
+                <ul id="rzp_list_content"></ul>
+              </details>
+            </div>
+            <div id="dr_depth" style="display: none">
+              EO+RZP+DR depth: <b id="dr_depth_num"></b>
+            </div>
+            <div id="dr_number" style="display: none">
+              DR number: <b id="dr_number_num"></b> (unique: <span id="dr_unique_num"></span>) (<span id="dr_number_subsets"></span>)
+            </div>
           </div>
-          <div id="rzp_depth" style="display: none">
-            EO+RZP depth: <span id="rzp_depth_num"></span>
+        </section>
+
+        <div>
+          <div id="solution" style="display: none">
+            <span class="label">Best solution</span>
+            <span id="solution_moves"></span>
+            <span id="solution_moves_num"></span>
+            <button id="copy_solution" type="button" class="button is-small is-light">Copy</button>
           </div>
-          <div id="rzp_number" style="display: none">
-            RZP number: <span id="rzp_number_num"></span><span id="rzp_hidden_num"></span>
-            <details id="rzp_list_details" style="display: inline">
-              <summary>Show all</summary>
-              <ul id="rzp_list_content"></ul>
-            </details>
-          </div>
-          <div id="dr_depth" style="display: none">
-            EO+RZP+DR depth: <span id="dr_depth_num"></span>
-          </div>
-          <div id="dr_number" style="display: none">
-            DR number: <span id="dr_number_num"></span> (unique: <span id="dr_unique_num"></span>) (<span id="dr_number_subsets"></span>)
-          </div>
-        </p>
-        <p id="solution" style="display: none">
-          Best solution: <span id="solution_moves" class="has-text-weight-bold"></span> (<span id="solution_moves_num" class="has-text-weight-bold"></span>)
-        </p>
-        <pre id="solution_pre" style="display: none"></pre>
-        <div id="best_per_eo" style="display: none">
-          <p class="has-text-weight-bold">Best Solutions of each EO:</p>
+          <div id="solution_pre" style="display: none"></div>
+        </div>
+
+        <section id="best_per_eo" class="card best-list" style="display: none">
+          <div class="card-head"><h2>Best solutions of each EO</h2></div>
           <ul id="best_per_eo_list"></ul>
-        </div>
-        <div id="best_per_eo_rzp" style="display: none">
-          <p class="has-text-weight-bold">Best Solutions of each EO+RZP:</p>
+        </section>
+        <section id="best_per_eo_rzp" class="card best-list" style="display: none">
+          <div class="card-head"><h2>Best solutions of each EO+RZP</h2></div>
           <ul id="best_per_eo_rzp_list"></ul>
+        </section>
+
+
+        <div>
+          <p id="drs_title" style="display: none"><span class="route-badge rb-edh">EDH</span> Routes (EO → RZP → DR → finish)</p>
+          <ul id="drs" style="display: none"></ul>
         </div>
-        <p id="drs_title" style="display: none">DRs:</p>
-        <ul id="drs" style="display: none">
-        </ul>
+        </div>
 
-        <hr>
-        <p>Based on <a href="https://sanya.sweetduet.info/cube/dr_finder/">https://sanya.sweetduet.info/cube/dr_finder/</a> by <a href="https://twitter.com/kusano_k">@kusano_k</a></p>
-        <address class="mb-6">
-          <a href="https://twitter.com/kusano_k">@kusano_k</a>
-        </address>
+        <div id="tab_xdr" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_xdr" hidden>
+        <section id="xdr_off" class="card">
+          <p class="sub" style="font-size: 14px">non-EDH(DR-fe / wrong-axis / pseudo DR)の探索はオフです。設定の「Non-EDH DR」で「Search non-EDH routes」をオンにしてください。</p>
+          <button type="button" id="xdr_enable" class="button is-small" style="margin-top: 8px">オンにして探索</button>
+        </section>
+        <section id="xdr_section" class="card xdr-card" style="display: none">
+          <div class="card-head">
+            <h2><span class="route-badge rb-xdr">non-EDH</span> DR-fe / wrong-axis / pseudo DR</h2>
+            <span id="xdr_status" class="xdr-status"></span>
+          </div>
+          <p class="sub xdr-flow">sEO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → LS → finish。DR まで届かなかったルートも表示します。</p>
+          <div id="xdr_best" style="display: none"></div>
+          <div id="xdr_filters" class="xdr-filters"></div>
+          <ul id="xdr_list" class="xdr-list"></ul>
+        </section>
+        </div>
 
+        <footer>
+          <p>Based on <a href="https://sanya.sweetduet.info/cube/dr_finder/">sanya.sweetduet.info/cube/dr_finder</a> by <a href="https://twitter.com/kusano_k">@kusano_k</a></p>
+        </footer>
+      </main>
+    </div>
+
+    <style>
+      /* EO検索: 常に画面下部に固定 */
+      .searchbar {
+        position: fixed;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        z-index: 40;
+        background: rgba(255, 255, 255, .97);
+        border-top: 1px solid var(--line);
+        box-shadow: 0 -4px 14px rgba(20, 33, 49, .08);
+        padding: 10px max(12px, 2vw) calc(10px + env(safe-area-inset-bottom));
+      }
+      .searchbar-inner { max-width: 1680px; margin: 0 auto; display: flex; align-items: center; gap: 8px; }
+      .searchbar label { flex: none; font-size: 13px; font-weight: 700; white-space: nowrap; margin-right: 2px; }
+      #eo_search { flex: 1 1 auto; width: auto; min-width: 0; font-size: 16px; height: 42px; }
+      .search-count { font-size: 12.5px; color: var(--muted); white-space: nowrap; min-width: 3.6em; text-align: center; font-variant-numeric: tabular-nums; }
+      .searchbar .button { height: 42px; min-width: 42px; padding: 0 10px; }
+      @media (max-width: 600px) {
+        .searchbar label { display: none; }
+        .searchbar-inner { gap: 6px; }
+      }
+      #drs > li { scroll-margin-top: 12px; scroll-margin-bottom: calc(var(--bar-h) + 12px); }
+
+      /* 設定: PC は左の列。スマホは下の歯車から開く全画面の設定画面 */
+      .settings-head { display: none; }
+      .gear { display: none; }
+      @media (max-width: 1023px) {
+        .gear { display: inline-flex; color: var(--ink); }
+        #settings_panel { display: none; }
+        #settings_panel.is-open {
+          display: block;
+          position: fixed;
+          inset: 0;
+          z-index: 60;
+          margin: 0;
+          border: 0;
+          border-radius: 0;
+          overflow-y: auto;
+          overscroll-behavior: contain;
+          padding-bottom: calc(16px + env(safe-area-inset-bottom)) !important;
+        }
+        #settings_panel.is-open .settings-head {
+          display: flex;
+          align-items: center;
+          justify-content: space-between;
+          position: sticky;
+          top: 0;
+          z-index: 2;
+          padding: calc(10px + env(safe-area-inset-top)) 16px 10px;
+          background: #142131;
+          color: #fff;
+        }
+        .settings-head h2 { margin: 0; font-size: 17px; font-weight: 700; color: #fff; }
+        body.settings-open { overflow: hidden; }
+      }
+      #drs > li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
+      @keyframes jumpHit {
+        0%, 35% { background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent); }
+        100% { background: transparent; box-shadow: 0 0 0 3px transparent; }
+      }
+    </style>
+    <div class="searchbar" role="search">
+      <div class="searchbar-inner">
+        <label for="eo_search">EO search</label>
+        <input id="eo_search" class="input" type="text" list="eo_options" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"
+          placeholder="EOを入力してジャンプ (例: F B U' F / (D' L) U R)">
+        <span id="eo_search_count" class="search-count" aria-live="polite"></span>
+        <button id="eo_search_prev" type="button" class="button is-light" aria-label="前の一致">▲</button>
+        <button id="eo_search_next" type="button" class="button is-light" aria-label="次の一致">▼</button>
+        <button id="settings_open" type="button" class="button is-light gear" aria-label="設定を開く" aria-controls="settings_panel" aria-expanded="false">
+          <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.7 7.7 0 0 0 0-2l2.1-1.6a.5.5 0 0 0 .1-.6l-2-3.5a.5.5 0 0 0-.6-.2l-2.5 1a7.3 7.3 0 0 0-1.7-1l-.4-2.6a.5.5 0 0 0-.5-.4h-4a.5.5 0 0 0-.5.4l-.4 2.6a7.3 7.3 0 0 0-1.7 1l-2.5-1a.5.5 0 0 0-.6.2l-2 3.5a.5.5 0 0 0 .1.6L4.6 11a7.7 7.7 0 0 0 0 2l-2.1 1.6a.5.5 0 0 0-.1.6l2 3.5c.1.2.4.3.6.2l2.5-1c.5.4 1.1.7 1.7 1l.4 2.6c0 .2.2.4.5.4h4c.3 0 .5-.2.5-.4l.4-2.6c.6-.3 1.2-.6 1.7-1l2.5 1c.2.1.5 0 .6-.2l2-3.5a.5.5 0 0 0-.1-.6L19.4 13ZM12 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7Z"/></svg>
+        </button>
       </div>
-    </section>
+      <datalist id="eo_options"></datalist>
+    </div>
+
+    <script>
+      // スマホ: 歯車で設定画面を開閉
+      (() => {
+        const panel = document.getElementById("settings_panel");
+        const openBtn = document.getElementById("settings_open");
+        const closeBtn = document.getElementById("settings_close");
+        const setOpen = on => {
+          panel.classList.toggle("is-open", on);
+          document.body.classList.toggle("settings-open", on);
+          openBtn.setAttribute("aria-expanded", on ? "true" : "false");
+          if (on) closeBtn.focus(); else openBtn.focus();
+        };
+        openBtn.addEventListener("click", () => setOpen(true));
+        closeBtn.addEventListener("click", () => setOpen(false));
+        document.addEventListener("keydown", e => {
+          if (e.key=="Escape" && panel.classList.contains("is-open")) setOpen(false);
+        });
+        // PC 幅に戻ったら閉じた状態に戻す
+        window.matchMedia("(min-width: 1024px)").addEventListener("change", e => {
+          if (e.matches && panel.classList.contains("is-open")) setOpen(false);
+        });
+      })();
+
+      // PCでは主要な設定グループを最初から開いておく(スマホは全部閉じた状態)。
+      if (window.matchMedia("(min-width: 1024px)").matches) {
+        for (const d of document.querySelectorAll("details.group[data-desktop-open]")) {
+          d.open = true;
+        }
+      }
+    </script>
+    <script src="script.js?v=20261215h"></script>
   </body>
 </html>
