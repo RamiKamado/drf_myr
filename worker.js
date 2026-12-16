@@ -45,7 +45,10 @@ if (typeof postMessage=="undefined") {
 // 最初の結果はすぐ届くよう、前回の送信から一定時間たったら送る。
 const outBuffer = [];
 let lastFlush = 0;
+// non-EDH だけを受け持つワーカー(EDH と並列に動かす)では、EDH の結果は送らない
+let onlyXDR = false;
 function post(msg) {
+    if (onlyXDR && !(msg.type.startsWith("xdr") || msg.type=="end")) return;
     outBuffer.push(msg);
     if (outBuffer.length>=500) {
         flushPost();
@@ -2138,6 +2141,249 @@ function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], 
     return rzps;
 }
 
+// ===== AR(Axis Reduction)=====
+//  AR: DR 軸(d)の quarter turn を使わずに DR にできる状態。EO 軸 e、残りの軸 a とすると、
+//  AR → DR は「a の quarter turn と half turn」(= a 軸 DR の手)だけで行う(例: R U2 R)。
+//  判定: d の色のステッカーの並び(パターン)が、そろった状態から a 軸 DR の手で行けるものかどうか。
+//  そのパターンの集合は 4900 通り、DR までは最大 9 手。パターンの距離 = AR → DR の最短手数。
+const AR_GRAPH = {};
+const AR_AXIS_FACES = {"U/D": [0, 5], "F/B": [2, 4], "R/L": [3, 1]};   // 面の番号(U L F R B D)
+function arMovesOf(a) {
+    const ms = [];
+    for (const f of "UDFBRL") {
+        const qt = (f=="U"||f=="D") ? a=="U/D" : (f=="F"||f=="B") ? a=="F/B" : a=="R/L";
+        ms.push(f+"2");
+        if (qt) ms.push(f, f+"'");
+    }
+    return ms;
+}
+function arGraph(d, a) {
+    const key = d+a;
+    if (AR_GRAPH[key]) return AR_GRAPH[key];
+    const T = Cube.moveTable;
+    const moves = arMovesOf(a);
+    const solved = new Cube();
+    const cols = AR_AXIS_FACES[d].map(f => solved.C[f*9+4]);
+    const start = solved.C.map(x => cols.includes(x) ? 1 : 0);
+    const id = new Map([[start.join(""), 0]]);
+    const pats = [start], dist = [0];
+    for (let i=0; i<pats.length; i++) {
+        for (const m of moves) {
+            const n = T[m].map(k => pats[i][k]);
+            const k = n.join("");
+            if (!id.has(k)) {
+                id.set(k, pats.length);
+                pats.push(n);
+                dist.push(dist[i]+1);
+            }
+        }
+    }
+    const nb = new Int32Array(pats.length*moves.length);
+    for (let i=0; i<pats.length; i++) {
+        moves.forEach((m, mi) => { nb[i*moves.length+mi] = id.get(T[m].map(k => pats[i][k]).join("")); });
+    }
+    AR_GRAPH[key] = {id, dist, nb, moves, cols};
+    return AR_GRAPH[key];
+}
+// 盤面のパターンの番号(AR でなければ -1)
+function arNode(cube, d, a) {
+    const g = arGraph(d, a);
+    let k = "";
+    for (let i=0; i<54; i++) k += g.cols.includes(cube.C[i]) ? "1" : "0";
+    const v = g.id.get(k);
+    return v===undefined ? -1 : v;
+}
+
+// EO → AR。RZP と同じく、深さは EO を含めた合計、NISS も同じ指定(never / before / always)。
+function searchAR(scramble, eos, maxDepth, niss, maxNum, drMaxDepth) {
+    const scrambleTable = Cube.makeTable(scramble);
+    const inverseTable = Cube.makeTable(reverse(scramble));
+    const eoDepth = [];
+    for (let d=0; d<=maxDepth; d++) eoDepth[d] = [];
+    for (const eo of eos) {
+        const n = eo.normal.length+eo.inverse.length;
+        if (n<=maxDepth) eoDepth[n].push(eo);
+    }
+    const moveCands = {
+        "F/B": ["F2", "B2", "R", "R2", "R'", "L", "L2", "L'", "U", "U2", "U'", "D", "D2", "D'"],
+        "R/L": ["F", "F2", "F'", "B", "B2", "B'", "R2", "L2", "U", "U2", "U'", "D", "D2", "D'"],
+        "U/D": ["F", "F2", "F'", "B", "B2", "B'", "R", "R2", "R'", "L", "L2", "L'", "U2", "D2"],
+    };
+    const AXES = ["U/D", "F/B", "R/L"];
+    const cube = new Cube();
+    const ars = [];
+    const seen = new Set();
+    const normal = [], inverse = [];
+
+    function leaf(rev, eo) {
+        for (const d of AXES) {
+            if (d==eo.axis || ars.length>=maxNum) continue;
+            const a = AXES.find(x => x!=d && x!=eo.axis);
+            const node = arNode(cube, d, a);
+            if (node<0) continue;
+            const dist = arGraph(d, a).dist[node];
+            if (dist==0) continue;          // もう DR(RZP / DR の探索で見つかる)
+            // AR の最後の手は d の quarter turn(それ以外の手で終わるなら、1手前ですでに AR)
+            if (normal.length>0) {
+                const last = normal[normal.length-1];
+                if (!((last[0]==d[0] || last[0]==d[2]) && last[last.length-1]!="2")) continue;
+            }
+            const N = rev ? reverse(inverse) : normal, I = rev ? normal : reverse(inverse);
+            const rzp = new RZP(scramble, eo, d, N, I, false);
+            const total = rzp.moves+eo.moves;
+            if (total+dist>drMaxDepth) continue;
+            const key = eo.id+"|"+d+"|"+N.join(" ")+"|"+I.join(" ");
+            if (seen.has(key)) continue;
+            seen.add(key);
+            rzp.ar = true;
+            rzp.arAxis = a;
+            rzp.arSide = rev ? "inverse" : "normal";
+            rzp.arDist = dist;
+            ars.push(rzp);
+            post({type: "rzp", rzp});
+        }
+    }
+    function f2(depth, maxDepthN, rev, eo) {
+        if (ars.length>=maxNum) return;
+        if (depth==maxDepthN) { leaf(rev, eo); return; }
+        for (const m of moveCands[eo.axis]) {
+            if (normal.length>0) {
+                const last = normal[normal.length-1];
+                if (m[0]==last[0] || m[0]=="F" && last[0]=="B" || m[0]=="R" && last[0]=="L" || m[0]=="U" && last[0]=="D") continue;
+            }
+            if (normal.length==0 && m[0]==eo.lastMove()[0]) continue;
+            cube.move(m); normal.push(m);
+            f2(depth+1, maxDepthN, rev, eo);
+            cube.undo(); normal.pop();
+        }
+    }
+    function f1(depth, maxDepthN, maxDepthI, rev, eo) {
+        if (ars.length>=maxNum) return;
+        if (depth==maxDepthI) {
+            if (inverse.length>0 && inverse[inverse.length-1][0]==eo.firstMove()[0]) return;
+            if (!rev) {
+                for (const m of reverse(eo.inverse)) cube.move(m);
+                cube.moveTable(scrambleTable);
+                for (const m of eo.normal) cube.move(m);
+            } else {
+                for (const m of reverse(eo.normal)) cube.move(m);
+                cube.moveTable(inverseTable);
+                for (const m of eo.inverse) cube.move(m);
+            }
+            f2(0, maxDepthN, rev, eo);
+            if (!rev) {
+                for (const m of eo.normal) cube.undo();
+                cube.moveTable(inverseTable);
+                for (const m of eo.inverse) cube.undo();
+            } else {
+                for (const m of eo.inverse) cube.undo();
+                cube.moveTable(scrambleTable);
+                for (const m of eo.normal) cube.undo();
+            }
+            return;
+        }
+        for (const m of moveCands[eo.axis]) {
+            if (inverse.length>0) {
+                const last = inverse[inverse.length-1];
+                if (m[0]==last[0] || m[0]=="F" && last[0]=="B" || m[0]=="R" && last[0]=="L" || m[0]=="U" && last[0]=="D") continue;
+            }
+            cube.move(m); inverse.push(m);
+            f1(depth+1, maxDepthN, maxDepthI, rev, eo);
+            cube.undo(); inverse.pop();
+        }
+    }
+    for (let depth=0; depth<=maxDepth && ars.length<maxNum; depth++) {
+        for (let d=0; d<=depth; d++) {
+            for (const eo of eoDepth[d] || []) {
+                const ed = eo.normal.length+eo.inverse.length;
+                for (let depthI=0; depthI<=depth-ed; depthI++) {
+                    const depthN = depth-ed-depthI;
+                    if (niss=="never" && depthI>0 || niss=="before" && depthN>0 && depthI>0) continue;
+                    if (depthN>=depthI) f1(0, depthN, depthI, false, eo);
+                    else f1(0, depthI, depthN, true, eo);
+                }
+            }
+        }
+    }
+    return ars;
+}
+
+// DR を送る(finish を探し、DR case と手数のフィルターを通ったものだけ)。送ったら true
+function emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter) {
+    if (drCases && !drCases.includes(dr.htrSubset)) return false;
+    const finish = searchFinish(scramble, dr, maxFinishDepth);
+    if (finish) {
+        finish.stages = analyzeFinish(scramble, dr, finish.normal);
+        const fn = finish.normal;
+        finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
+        finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+    }
+    if (!passMoveFilter(finish, dr, moveFilter)) return false;
+    post({type: "dr", dr});
+    if (finish) post({type: "finish", finish});
+    else post({type: "finish_fail", finish: `> ${maxFinishDepth}`, dr});
+    return true;
+}
+
+// AR → DR: AR の側で、a 軸 DR の手(a の quarter turn と half turn)だけで DR にする。
+//  合計の手数の短い順に、DR max number 件まで。
+function searchARDR(scramble, ars, maxDepth, maxNum, maxFinishDepth, drCases, moveFilter, extra) {
+    let num = 0;
+    const byBase = new Map();
+    for (const ar of ars) {
+        const base = ar.moves+ar.eo.moves;
+        if (!byBase.has(base)) byBase.set(base, []);
+        byBase.get(base).push(ar);
+    }
+    for (let depth=0; depth<=maxDepth && num<maxNum; depth++) {
+        for (const [base, list] of [...byBase].sort((x, y) => x[0]-y[0])) {
+            if (base>depth) continue;
+            const len = depth-base;
+            for (const ar of list) {
+                if (num>=maxNum) break;
+                if (len<ar.arDist || len>ar.arDist+extra) continue;
+                const g = arGraph(ar.axis, ar.arAxis);
+                const M = g.moves.length;
+                const side = ar.arSide;
+                const lastAR = side=="normal" ? ar.lastMove() : ar.firstMove();
+                // AR の側の盤面からパターンの番号を求める
+                const cube = new Cube();
+                const seq = [...reverse(ar.inverse), ...reverse(ar.eo.inverse), ...scramble, ...ar.eo.normal, ...ar.normal];
+                for (const m of (side=="normal" ? seq : reverse(seq))) cube.move(m);
+                const start = arNode(cube, ar.axis, ar.arAxis);
+                if (start<0) continue;
+                const path = [];
+                const dfs = (node, left) => {
+                    if (num>=maxNum) return;
+                    if (left==0) {
+                        if (g.dist[node]!=0) return;
+                        // 最後は a の quarter turn(時計回りにそろえる: X R が DR なら X R' も DR)
+                        const lm = path[path.length-1];
+                        if (lm[1]=="'" || lm[1]=="2") return;
+                        const dr = side=="normal"
+                            ? new DR(scramble, ar, [...path], [])
+                            : new DR(scramble, ar, [], [...path]);
+                        if (emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter)) num++;
+                        return;
+                    }
+                    if (g.dist[node]>left) return;
+                    for (let mi=0; mi<M; mi++) {
+                        const m = g.moves[mi];
+                        const prev = path.length>0 ? path[path.length-1] : lastAR;
+                        if (prev && (m[0]==prev[0] ||
+                            (path.length>0 && (m[0]=="F" && prev[0]=="B" || m[0]=="R" && prev[0]=="L" || m[0]=="U" && prev[0]=="D")))) continue;
+                        path.push(m);
+                        dfs(g.nb[node*M+mi], left-1);
+                        path.pop();
+                    }
+                };
+                dfs(start, len);
+            }
+        }
+    }
+    return num;
+}
+
 class DR {
     static id = 0;
 
@@ -2732,6 +2978,30 @@ const finishTable = new Map();
     }
     console.log("Finish table constructed:", finishTable.size);
 }
+// finishTable を型付き配列のハッシュにしたもの(数値の Map は遅い)。キー = (c*24+e2, e1)
+const FIN_HASH_BITS = 19, FIN_HASH_MASK = (1<<FIN_HASH_BITS)-1;
+const finHashK1 = new Int32Array(1<<FIN_HASH_BITS).fill(-1);
+const finHashK2 = new Int32Array(1<<FIN_HASH_BITS);
+const finHashV = new Int8Array(1<<FIN_HASH_BITS);
+const finHashSlot = (k1, k2) => (Math.imul(k1, 0x9E3779B1) ^ Math.imul(k2, 0x85EBCA77))>>>(32-FIN_HASH_BITS);
+for (const [k, v] of finishTable) {
+    const e2 = k%24, r = (k-e2)/24, e1 = r%40320, c = (r-e1)/40320;
+    const k1 = c*24+e2, k2 = e1;
+    let i = finHashSlot(k1, k2);
+    while (finHashK1[i]>=0) i = (i+1)&FIN_HASH_MASK;
+    finHashK1[i] = k1; finHashK2[i] = k2; finHashV[i] = v;
+}
+// 正確な距離(finishTableMax 以内)。なければ -1
+function finTableGet(c, e1, e2) {
+    const k1 = c*24+e2;
+    let i = finHashSlot(k1, e1);
+    while (true) {
+        const x = finHashK1[i];
+        if (x<0) return -1;
+        if (x==k1 && finHashK2[i]==e1) return finHashV[i];
+        i = (i+1)&FIN_HASH_MASK;
+    }
+}
 
 // BFSで距離表を作る。index = encode(状態)、next(状態, mi) で遷移。255 = 未到達。
 function buildDistTable(size, start, next) {
@@ -2769,6 +3039,26 @@ const finishEdgeTable = buildDistTable(40320*24, 0, (x, mi) => {
     return e1*24+e2;
 });
 console.log("Finish edge table constructed");
+
+// コーナー + E層エッジ4個の並び の距離(コーナー+パリティの表より強い)。index = C*24 + E2。
+const finishCornerE2Table = buildDistTable(40320*24, 0, (x, mi) => {
+    const c = FIN_CT[mi][(x/24)|0];
+    const e2 = FIN_E2T[mi][x%24];
+    return c*24+e2;
+});
+// 手の順番の制限: 同じ面は続けない、向かい合う面は決まった順だけ
+const FIN_FACE = FIN_MOVES.map(m => "UDFBRL".indexOf(m[0]));
+const FIN_ALLOW = new Uint8Array(11*FIN_MOVES.length);   // [前の手(10 = なし)][次の手]
+for (let a=0; a<=FIN_MOVES.length; a++) {
+    for (let b=0; b<FIN_MOVES.length; b++) {
+        let ok = true;
+        if (a<FIN_MOVES.length) {
+            const fa = FIN_MOVES[a][0], fb = FIN_MOVES[b][0];
+            if (fb==fa || fb=="F" && fa=="B" || fb=="R" && fa=="L" || fb=="U" && fa=="D") ok = false;
+        }
+        FIN_ALLOW[a*FIN_MOVES.length+b] = ok ? 1 : 0;
+    }
+}
 
 // ===== DR後の解析(HTR / LS / finish) =====
 // DR軸をU/Dに向けた座標(Cube2と同じ番号)で考える。
@@ -3430,67 +3720,43 @@ function searchFinish(scramble, dr, maxDepth) {
 
     // 最初の1手で回せない面(前のステップの最後と同じ面)。
     const firstBanFace = normal.length>0 ? normal[normal.length-1][0] : "";
-    const moves = [];
+    const NM = FIN_MOVES.length;
+    const path = new Int8Array(32);
+    const CT = FIN_CT, E1T = FIN_E1T, E2T = FIN_E2T, CTab = finishCornerTable, ETab = finishEdgeTable, CETab = finishCornerE2Table;
 
-    function f(c, e1, e2, depth, maxDepth, first, last) {
-        if (depth==maxDepth) {
-            if (c==0 && e1==0 && e2==0) {
-                const normal = [];
-                if (first!="") {
-                    normal.push(first);
-                }
-                normal.push(...moves);
-                if (last!="") {
-                    normal.push(last);
-                }
-                return new Finish(dr, normal.map(m => unfixAxis(dr.axis, m)));
-            }
-            return false;
+    // 数値だけで深さ優先。見つかったら手の番号の列を path に残して true
+    function f(c, e1, e2, depth, maxDepth, prev) {
+        const left = maxDepth-depth;
+        if (left==0) {
+            return c==0 && e1==0 && e2==0;
         }
-
-        let h = finishTable.get(finKey(c, e1, e2));
-        if (h===undefined) {
-            h = finishTableMax+1;
+        let h = CETab[c*24+e2];
+        const h3 = ETab[e1*24+e2];
+        if (h3>h) h = h3;
+        if (h>left) return false;
+        const h2 = CTab[c<<1|FIN_EPARITY[e2]];
+        if (h2>left) return false;
+        if (left<=finishTableMax) {
+            // 残りが表の範囲なら、表にない状態(> finishTableMax 手)は届かない
+            const d = finTableGet(c, e1, e2);
+            if (d<0 || d>left) return false;
         }
-        const h2 = finishCornerTable[c<<1|FIN_EPARITY[e2]];
-        if (h2!=255 && h2>h) {
-            h = h2;
-        }
-        const h3 = finishEdgeTable[e1*24+e2];
-        if (h3!=255 && h3>h) {
-            h = h3;
-        }
-        if (depth+h>maxDepth) {
-            return false;
-        }
-
-        for (let mi=0; mi<FIN_MOVES.length; mi++) {
-            const m = FIN_MOVES[mi];
-            if (moves.length>0) {
-                const last = moves[moves.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            } else {
-                // 前のステップについては、同じ面の動きだけはしない。
-                if (m[0]==firstBanFace) {
-                    continue;
-                }
-            }
-
-            moves.push(m);
-            const res = f(FIN_CT[mi][c], FIN_E1T[mi][e1], FIN_E2T[mi][e2], depth+1, maxDepth, first, last);
-            moves.pop();
-
-            if (res) {
-                return res;
-            }
+        const base = prev*NM;
+        for (let mi=0; mi<NM; mi++) {
+            if (!FIN_ALLOW[base+mi]) continue;
+            if (depth==0 && FIN_MOVES[mi][0]==firstBanFace) continue;
+            path[depth] = mi;
+            if (f(CT[mi][c], E1T[mi][e1], E2T[mi][e2], depth+1, maxDepth, mi)) return true;
         }
         return false;
     }
+    const makeFinish = (st, depth) => {
+        const out = [];
+        if (st.first!="") out.push(st.first);
+        for (let i=0; i<depth; i++) out.push(FIN_MOVES[path[i]]);
+        if (st.last!="") out.push(st.last);
+        return new Finish(dr, out.map(m => unfixAxis(dr.axis, m)));
+    };
 
     // 開始状態は (depth, revN, revI) によらず first/last の付け方だけで決まるので、先に作っておく。
     const starts = new Map();
@@ -3532,9 +3798,8 @@ function searchFinish(scramble, dr, maxDepth) {
                 if (!st) {
                     continue;
                 }
-                const res = f(st.cube.C, st.cube.E1, st.cube.E2, 0, depth, st.first, st.last);
-                if (res) {
-                    return res;
+                if (f(st.cube.C, st.cube.E1, st.cube.E2, 0, depth, NM)) {
+                    return makeFinish(st, depth);
                 }
             }
         }
@@ -4038,7 +4303,8 @@ function searchXDR(scramble, opt, eos = []) {
             //  RZP-Xs(sEO を保つ手、選んだ DRM)まではこの側、その後は反対側で探す。
             //  DRM(悪いコーナー・エッジの数)は NISS で変わらない。
             if (opt.switchAfterRZP && used<=opt.switchStarts) {
-                const rzpRel = Math.min(opt.rzpMaxDepth, opt.xsMaxDepth)-st.seo.length-st.pre.length;
+                const rzpRel = Math.min(Math.min(opt.rzpMaxDepth, opt.xsMaxDepth)-st.seo.length-st.pre.length,
+                    opt.rzpStepMax===undefined ? 99 : opt.rzpStepMax);
                 const sel = (opt.rzpDRMs || Object.keys(XDR_TRIGGERS)).filter(k => k!="other" && k!="0e0c");
                 const cands = [];
                 // 浅い順に RZP-Xs の候補を集める
@@ -4305,7 +4571,7 @@ function xdChooseRZPSplit(C0, path, c, e, P, used, opt) {
         cube.move(m);
         drms.push(xdDRM(cube.C, c, P));
     }
-    const maxR = Math.min(path.length, opt.rzpMaxDepth-used);
+    const maxR = Math.min(path.length, opt.rzpMaxDepth-used, opt.rzpStepMax===undefined ? 99 : opt.rzpStepMax);
     const sel = opt.rzpDRMs || ["other", ...Object.keys(XDR_TRIGGERS)];
     for (let r=0; r<=maxR; r++) {
         const drm = drms[r];
@@ -4428,6 +4694,244 @@ function xdFixSwitched(X, C, P, c, lastFace, maxDepth) {
         if (f.length>0) out.push({fix: f[0], axis});
     }
     return out;
+}
+
+// DR-Xs(c の色が P の面にそろう、センターは無視)のコーナーの DR case(4b5 など)。
+//  c 軸を P 軸へ移す回転の色の置き換えをコーナーにだけ行い、P 軸の DR として HTR subset を求める。
+const XD_AXIS_FACES = {"U/D": [0, 5], "F/B": [2, 4], "R/L": [3, 1]};
+function xdCornerCase(C, c, P) {
+    try {
+        const solved = new Cube();
+        const col = f => solved.C[f*9+4];
+        const map = {};
+        for (let f=0; f<6; f++) map[col(f)] = col(f);
+        if (c!=P) {
+            // c0→P0, c1→P1, P0→c1, P1→c0(第3の軸まわりの 90° 回転)
+            const [c0, c1] = XD_AXIS_FACES[c], [p0, p1] = XD_AXIS_FACES[P];
+            map[col(c0)] = col(p0); map[col(c1)] = col(p1);
+            map[col(p0)] = col(c1); map[col(p1)] = col(c0);
+        }
+        const cube = new Cube();
+        const centers = [4, 13, 22, 31, 40, 49];
+        cube.C = C.map((x, i) => centers.includes(i) ? solved.C[i] : map[x]);
+        return cube.hyperParity(P)[1];
+    } catch (err) {
+        return null;
+    }
+}
+
+// ===== CO-first: EO を使わず、好きな軸にコーナーだけの DR(cDR)を作り、コーナーの向きを崩さない手で DR へ =====
+//  cDR   : c 軸の色のコーナーステッカーが、どこか1組の向かい合う面 P にそろう(センターは無視)。
+//  cDR→DR: half turn、P 軸の quarter turn、他の2軸の quarter turn の組(R L' など。コーナーは回転するだけ)。
+//          組を回すと P が変わる。最後は c 軸の本当の DR(センター基準)。
+//  NISS : cDR を作る側(normal / inverse)、cDR の後に反対側へ(反対側では「P の色が c の面」の cDR)。
+let CO_TW_DIST = null;
+function coTwistDist(X) {
+    if (CO_TW_DIST) return CO_TW_DIST;
+    CO_TW_DIST = {};
+    const NT = 2187;
+    for (const P of XD_AXES) {
+        const d = new Int8Array(NT).fill(-1);
+        const q = [X.twT[P]];
+        d[X.twT[P]] = 0;
+        for (let h=0; h<q.length; h++) {
+            for (let mi=0; mi<18; mi++) {
+                const t = X.twMove[q[h]*18+mi];
+                if (d[t]<0) { d[t] = d[q[h]]+1; q.push(t); }
+            }
+        }
+        CO_TW_DIST[P] = d;
+    }
+    return CO_TW_DIST;
+}
+// cDR を保つ手のまとまり(face turn の列)。P = いまコーナーがそろっている軸
+function coMacros(P) {
+    const mi = m => XD_MOVES.indexOf(m);
+    const out = [];
+    for (const f of "UDFBRL") out.push([mi(f+"2")]);
+    for (const f of [P[0], P[2]]) out.push([mi(f)], [mi(f+"'")]);
+    for (const Q of XD_AXES) {
+        if (Q==P) continue;
+        for (const a of ["", "'"]) for (const b of ["", "'"]) out.push([mi(Q[0]+a), mi(Q[2]+b)]);
+    }
+    return out;
+}
+
+let CO_FE_DIST = null;
+function coFeDist(X) {
+    if (CO_FE_DIST) return CO_FE_DIST;
+    const N = 3*495;
+    const d = new Int8Array(N).fill(-1);
+    const q = [];
+    XD_AXES.forEach((P, ti) => { d[ti*495+X.cbT[P]] = 0; q.push(ti*495+X.cbT[P]); });
+    for (let h=0; h<q.length; h++) {
+        const s = q[h], ti = s/495|0, cb = s%495, P = XD_AXES[ti];
+        for (const mac of coMacros(P)) {
+            let t = X.twT[P], b = cb;
+            for (const m of mac) { t = X.twMove[t*18+m]; b = X.cbMove[b*18+m]; }
+            const tj = XD_AXES.findIndex(a => t==X.twT[a]);
+            const k = tj*495+b;
+            if (d[k]<0) { d[k] = d[s]+mac.length; q.push(k); }
+        }
+    }
+    // まとまりの長さが 1 と 2 なので BFS の順は手数順と少しずれる。下限として使うので、緩めておく。
+    for (let i=0; i<N; i++) if (d[i]>0) d[i] = Math.max(0, d[i]-1);
+    CO_FE_DIST = d;
+    return d;
+}
+
+function searchCOFirst(scramble, opt) {
+    const X = xdInit();
+    const TD = coTwistDist(X);
+    const t0 = Date.now();
+    const co = opt.co;
+    const sides = co.cdrNiss=="both" ? ["normal", "inverse"] : [co.cdrNiss];
+    const twP = tw => XD_AXES.find(P => tw==X.twT[P]);
+
+    // ---- cDR
+    const starts = [];
+    for (let L=0; L<=co.cdrDepth && starts.length<co.maxCDR; L++) {
+        for (const side of sides) {
+            const C0 = xdSideCube(side, scramble, [], []).C;
+            for (const c of XD_AXES) {
+                const tw0 = X.readTw(C0, c);
+                const path = [];
+                const dfs = (depth, tw, lastFace) => {
+                    if (starts.length>=co.maxCDR) return;
+                    const P = twP(tw);
+                    if (depth==L) {
+                        if (!P) return;
+                        if (L>0) {
+                            const m = path[path.length-1];
+                            // 最後の手は P 軸以外の quarter turn(そうでなければ1手前で cDR)
+                            if (m[1]=="2" || XD_FACE_AXIS[m[0]]==P) return;
+                        }
+                        starts.push({side, c, P, moves: [...path]});
+                        return;
+                    }
+                    if (P) return;          // 途中で cDR になったものは、その長さで数える
+                    let h = 99;
+                    for (const Q of XD_AXES) h = Math.min(h, TD[Q][tw]);
+                    if (depth+h>L) return;
+                    for (let mi=0; mi<18; mi++) {
+                        if (!xdAllowed(mi, lastFace)) continue;
+                        path.push(XD_MOVES[mi]);
+                        dfs(depth+1, X.twMove[tw*18+mi], mi/3|0);
+                        path.pop();
+                    }
+                };
+                dfs(0, tw0, -1);
+            }
+        }
+    }
+
+    // ---- cDR → DR-fe → DR(スライス修正。non-EDH と同じ)
+    //  コーナーの向きを崩さない手だけでは、スライスエッジの位置(コーナーの層との関係)が変わらないので
+    //  DR-fe にはほぼ行けない。そのため cDR → DR-fe は任意の手で探す(途中でコーナーが崩れてもよく、
+    //  DR-fe の時点でまたそろう)。DR-fe: c2 色のコーナーが P 面、c2 色を持たないエッジ4本が P の中層。
+    //  合計の手数 T を1手ずつ増やし、すべての cDR についてちょうど T 手で DR-fe になるものを探す。
+    const results = [];
+    const variants = [];
+    const hOf = (tw, cb) => Math.min(X.prTw["U/D"][tw*X.NC+cb], X.prTw["F/B"][tw*X.NC+cb], X.prTw["R/L"][tw*X.NC+cb]);
+    for (const st of starts) {
+        const other = st.side=="normal" ? "inverse" : "normal";
+        const vs = [{sd: st.side, mine: [...st.moves], oth: [], c2: st.c}];
+        if (co.switchNiss) vs.push({sd: other, mine: [], oth: [...st.moves], c2: st.P});
+        for (const v of vs) {
+            const C = xdSideCube(v.sd, scramble, v.mine, v.oth).C;
+            const tw = X.readTw(C, v.c2), cb = X.readCb(C, v.c2);
+            const lastFace0 = v.mine.length>0 ? XD_MOVES.indexOf(v.mine[v.mine.length-1])/3|0 : -1;
+            variants.push({st, ...v, C, tw, cb, lastFace0, h0: hOf(tw, cb), found: 0});
+        }
+    }
+    const feStates = [];
+    let timedOut = false;
+    for (let T=0; T<=co.feDepth && feStates.length<co.maxFe && !timedOut; T++) {
+        for (const v of variants) {
+            if (feStates.length>=co.maxFe) break;
+            if (Date.now()-t0>co.timeLimit*0.5) { timedOut = true; break; }
+            const D = T-v.st.moves.length;
+            if (D<v.h0 || v.found>=co.perCDR) continue;
+            const path = [];
+            const dfs = (depth, tw, cb, lastFace) => {
+                if (v.found>=co.perCDR) return;
+                const P = XD_AXES.find(a => tw==X.twT[a] && cb==X.cbT[a]);
+                if (P) {
+                    if (depth==D) {
+                        feStates.push({v, moves: [...path], P});
+                        v.found++;
+                    }
+                    return;                 // 途中で DR-fe になったものは、その長さで数える
+                }
+                if (depth>=D || depth+hOf(tw, cb)>D) return;
+                for (let mi=0; mi<18; mi++) {
+                    if (!xdAllowed(mi, lastFace)) continue;
+                    path.push(XD_MOVES[mi]);
+                    dfs(depth+1, X.twMove[tw*18+mi], X.cbMove[cb*18+mi], mi/3|0);
+                    path.pop();
+                    if (v.found>=co.perCDR) break;
+                }
+            };
+            dfs(0, v.tw, v.cb, v.lastFace0);
+        }
+    }
+    // スライス修正(DR-fe の側。DR-Xs 後の NISS が有効なら反対側も)
+    for (const fs of feStates) {
+        if (Date.now()-t0>co.timeLimit) { timedOut = true; break; }
+        const {v, moves, P} = fs;
+        const st = v.st;
+        const c2 = v.c2;
+        const base = st.moves.length+moves.length;
+        const C = applyPath(v.C, moves);
+        const fe = X.countFE(C, c2, P);
+        const lf = moves.length>0 ? XD_MOVES.indexOf(moves[moves.length-1])/3|0 : v.lastFace0;
+        const limit = Math.min(opt.fixMaxDepth, opt.drMaxDepth-base);
+        const isDR = (() => { const cc = new Cube(); cc.C = [...C]; return cc.drBadCorner(c2)==0 && cc.drBadEdge(c2)==0; })();
+        const fixes = isDR ? [{fix: [], side: v.sd, axis: c2}]
+            : xdFix(X, C, c2, lf, limit, null, 1).map(f => ({fix: f, side: v.sd, axis: c2}));
+        if (opt.fixSwitch && !isDR) {
+            const oth = v.sd=="normal" ? "inverse" : "normal";
+            const oc = xdSideCube(oth, scramble, v.oth, [...v.mine, ...moves]);
+            const lf2 = v.oth.length>0 ? XD_MOVES.indexOf(v.oth[v.oth.length-1])/3|0 : -1;
+            for (const x of xdFixSwitched(X, oc.C, P, c2, lf2, limit)) fixes.push({fix: x.fix, side: oth, axis: x.axis});
+        }
+        for (const f of fixes) {
+            results.push({
+                cofirst: true, kind: "cofirst", seoId: "co"+starts.indexOf(st),
+                side: st.side, xsSide: v.sd, fixSide: f.side, drAxis: f.axis,
+                c: c2, P, cdrC: st.c, cdrP: st.P, e: XD_AXES.find(a => a!=f.axis), mis: false,
+                fe, xs: xdPairCount(f.fix),
+                seo: st.moves, pre: [], fromEO: false, rzpMoves: [], rzpDRM: null, trigger: null,
+                xsMoves: moves, fix: f.fix, total: base+f.fix.length,
+            });
+        }
+    }
+    results.timedOut = timedOut;
+    results.sort((a, b) => a.total-b.total);
+    results.coStarts = starts.length;
+    return results;
+}
+function applyPath(C, path) {
+    const c = new Cube();
+    c.C = [...C];
+    for (const m of path) c.move(m);
+    return c.C;
+}
+
+// CO-first の cDR の時点の DR case
+function xdRouteCdrCase(scramble, r) {
+    const cube = xdSideCube(r.side, scramble, r.seo, []);
+    return xdCornerCase(cube.C, r.cdrC, r.cdrP);
+}
+// ルート(r)の DR-Xs の時点の DR case
+function xdRouteXsCase(scramble, r) {
+    const xsSide = r.xsSide || r.side;
+    const N = [], I = [...r.pre];
+    const add = (sd, ms) => (sd=="normal" ? N : I).push(...ms);
+    add(r.side, [...r.seo, ...(r.rzpMoves || [])]);
+    add(xsSide, r.xsMoves);
+    const cube = xdSideCube(xsSide, scramble, xsSide=="normal" ? N : I, xsSide=="normal" ? I : N);
+    return xdCornerCase(cube.C, r.c, r.P);
 }
 
 // sd の側の盤面: 反対側の手(other)を先に逆順で、スクランブル(inverse は逆)、この側の手(mine)
@@ -4659,7 +5163,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
     // ツリーの根(sEO)と、DR まで届かなかった DR-Xs を先に送る
     for (const s of seos) post({type: "xdr_seo", seo: s});
     if (!moveFilterActive(opt.moveFilter)) {
-        partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side}}));
+        partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side, xsCase: xdRouteXsCase(scramble, p)}}));
     }
     flushPost();
     const t0 = Date.now();
@@ -4765,7 +5269,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         const X = xdInit();
         const leaves = new Map();
         for (const r of results) {
-            if (r.late || r.fix.length==0) continue;
+            if (r.late || r.cofirst || r.fix.length==0) continue;
             const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
             const key = [r.side, xsSide, fixSide, r.drAxis || r.c, r.pre.join(" "), r.seo.join(" "), (r.rzpMoves || []).join(" "), r.xsMoves.join(" ")].join("|");
             const base = r.total-r.fix.length;
@@ -4836,6 +5340,9 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             rzpMoves: r.rzpMoves, rzpDRM: r.rzpDRM, trigger: r.trigger, xsSide: r.xsSide || r.side,
             fixSide: r.fixSide || r.xsSide || r.side,
             htrMoves: r.htrMoves || [], late: !!r.late,
+            xsCase: xdRouteXsCase(scramble, r),
+            cofirst: !!r.cofirst, cdrC: r.cdrC, cdrP: r.cdrP, drAxis: r.drAxis || r.c,
+            cdrCase: r.cofirst ? xdRouteCdrCase(scramble, r) : null,
         };
         post({type: "xdr", route, dr, finish: finish || null});
     }
@@ -4847,10 +5354,13 @@ onmessage = e => {
     if (data.ProbSetting) {
         probSetting = data.ProbSetting;
     }
+    onlyXDR = !!data.OnlyXDR;
 
     const eos = searchEO(data.scramble, data.EOMaxDepth, data.EONiss, data.EOMaxNumber);
-    let rzps;
-    if (data.RZPUse) {
+    let rzps = [];
+    if (onlyXDR) {
+        // EDH は別のワーカーが探す
+    } else if (data.RZPUse) {
         rzps = searchRZP(data.scramble, eos, data.RZPMaxDepth, data.RZPNiss, data.RZPMaxNumber, data.SpecialRZPTypes, data.ProbFilter);
     } else {
         // searchDR はRZPが完了していることに依存していない。
@@ -4866,7 +5376,13 @@ onmessage = e => {
             }
         }
     }
-    searchDR(data.scramble, rzps, data.DRMaxDepth, data.DRNiss, data.DRMaxNumber, data.finishMaxDepth, data.RestrictTriggerForm, data.DRCases, data.MoveFilter);
+    if (!onlyXDR) searchDR(data.scramble, rzps, data.DRMaxDepth, data.DRNiss, data.DRMaxNumber, data.finishMaxDepth, data.RestrictTriggerForm, data.DRCases, data.MoveFilter);
+
+    // EO → AR → DR
+    if (data.ARUse && !onlyXDR) {
+        const ars = searchAR(data.scramble, eos, data.ARMaxDepth, data.ARNiss, data.ARMaxNumber, data.DRMaxDepth);
+        searchARDR(data.scramble, ars, data.DRMaxDepth, data.DRMaxNumber, data.finishMaxDepth, data.DRCases, data.MoveFilter, 2);
+    }
 
     // DR-fe / wrong-axis / pseudo DR (EDH 以外のルート)
     if (data.XDR && data.XDR.use) {
@@ -4885,7 +5401,7 @@ onmessage = e => {
             partialPerSEO: 3,
             altExtra: 2,            // スライス修正を最短 +2 手まで
             altPerLeaf: 5000,       // 1つの DR-Xs で、長さごとに試すスライス修正の数
-            postTimeLimit: 7000,
+            postTimeLimit: 4000,
             postCands: 1500,        // 種類ごとに finish を調べる候補の数(DR の短い順)
             timeLimit: 15000,
             edhEOMaxDepth: data.EOMaxDepth,
@@ -4899,6 +5415,11 @@ onmessage = e => {
             if (opt.lateFix) {
                 const late = searchLateFix(data.scramble, results, opt);
                 all = [...results, ...late];
+            }
+            // CO-first(cDR → DR-fe → DR)
+            if (opt.types.cofirst && opt.co) {
+                const co = searchCOFirst(data.scramble, opt);
+                all = [...all, ...co];
             }
             const posted = postXDR(data.scramble, all, opt, results.seos, results.partials);
             post({type: "xdr_end", found: results.length, posted, timedOut: !!results.timedOut});

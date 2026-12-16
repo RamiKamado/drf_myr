@@ -34,6 +34,11 @@ for (const t of SPECIAL_RZP_TYPES) {
     elSpecialRZP[t.id] = document.getElementById("special_rzp_"+t.id);
 }
 const elRZP = document.getElementById("rzp");
+const elARUse = document.getElementById("ar_use");
+const elAR = document.getElementById("ar");
+const elARMaxDepth = document.getElementById("ar_max_depth");
+const elARMaxNumber = document.getElementById("ar_max_number");
+const elARNiss = document.getElementById("ar_niss");
 const elRZPMaxDepth = document.getElementById("rzp_max_depth");
 const elRZPMaxNumber = document.getElementById("rzp_max_number");
 const elRZPNiss = document.getElementById("rzp_niss");
@@ -307,6 +312,19 @@ elEONiss.value = config.eo_niss;
 
 elRZPUse.checked = config.rzp_use;
 elRZP.style.display = elRZPUse.checked?"":"none";
+// AR(後から追加した設定。保存されていなければ既定値)
+if (config.ar_use===undefined) config.ar_use = true;
+if (config.ar_max_depth===undefined) config.ar_max_depth = 5;
+if (config.ar_max_number===undefined) config.ar_max_number = 64;
+if (config.ar_niss===undefined) config.ar_niss = "before";
+elARUse.checked = config.ar_use;
+elAR.style.display = elARUse.checked?"":"none";
+for (let i=0; i<=10; i++) elARMaxDepth.add(new Option(""+i, ""+i));
+elARMaxDepth.value = ""+config.ar_max_depth;
+for (let i=1; i<=1024; i*=2) elARMaxNumber.add(new Option(""+i, ""+i));
+addAllOption(elARMaxNumber);
+elARMaxNumber.value = ""+config.ar_max_number;
+elARNiss.value = config.ar_niss;
 for (const t of SPECIAL_RZP_TYPES) {
     elSpecialRZP[t.id].checked = config.special_rzp_types.includes(t.id);
 }
@@ -518,20 +536,28 @@ function reverse(moves) {
 
 // ワーカーは使い回す。探索表の作成(約1秒)はワーカー起動時の1回だけで済む。
 // 探索中に条件が変わったときだけ、作り直して前の探索を止める。
-let worker;
+// EDH と non-EDH は別々のワーカーで並列に探す(non-EDH は workerX)。
+let worker, workerX;
 let workerBusy = false;
+let pendingEnds = 0;
 function startWorker() {
     if (worker) {
         worker.terminate();
     }
-    worker = new Worker("worker.js?v=20261215h");
+    if (workerX) {
+        workerX.terminate();
+    }
+    worker = new Worker("worker.js?v=20261216c");
+    workerX = new Worker("worker.js?v=20261216c");
     workerBusy = false;
 }
 
 // 件数上限: 0 は「All(無制限)」。
 const toLimit = n => n==0 ? Infinity : n;
 
+let suppressSearch = false;   // プリセットを読み込む間は探索しない
 function search() {
+    if (suppressSearch) return;
     eoMaxDepth = +elEOMaxDepth.value,
     eoMaxNumber = +elEOMaxNumber.value,
     eoNiss = elEONiss.value,
@@ -560,6 +586,7 @@ function search() {
         eo_max_number: eoMaxNumber,
         eo_niss: eoNiss,
         rzp_use: rzpUse,
+        ar_use: elARUse.checked, ar_max_depth: +elARMaxDepth.value, ar_max_number: +elARMaxNumber.value, ar_niss: elARNiss.value,
         special_rzp_types: specialRZPTypes,
         rzp_max_depth: rzpMaxDepth,
         rzp_max_number: rzpMaxNumber,
@@ -851,6 +878,7 @@ function search() {
     resetEOSearch();
     elDRsTitle.style.display = "block";
     elDRs.style.display = "block";
+    edhResetFilters();
 
     let hiddenContainer = document.getElementById("eo_hidden_container");
     if (!hiddenContainer) {
@@ -897,7 +925,7 @@ function search() {
         }
 
         function isSpecialRZP(rzp) {
-            return SPECIAL_RZP_DRM_CLASSES.has(rzp.DRm);
+            return !rzp.ar && SPECIAL_RZP_DRM_CLASSES.has(rzp.DRm);
         }
 
         function eoInfoString(eo) {
@@ -941,6 +969,14 @@ function search() {
             return nodeHtml({moves: movesString(eo), kind: "EO", count: countText(n, eo.moves-n, eo.moves), metas: [items], extra: prog});
         }
         function rzpNodeHtml(rzp) {
+            if (rzp.ar) {
+                // AR: DR 軸の quarter turn を使わずに DR にできる状態
+                const n = rzp.normal.length+rzp.inverse.length;
+                const a = rzp.arAxis;
+                return nodeHtml({moves: movesString(rzp), kind: "AR", count: countText(n, rzp.moves-n, rzp.moves+rzp.eo.moves),
+                    tags: [`<span class="tag is-light" title="AR から DR までの最短手数(${a} の quarter turn と half turn だけ)">AR → DR ${rzp.arDist}</span>`],
+                    metas: [[rzp.axis, `QT on ${a}`, `DR-${ecSwap(rzp.DRm)}`, `${rzp.arSide}`]]});
+            }
             const tags = [];
             if (isSpecialRZP(rzp)) {
                 tags.push(`<span class="tag is-warning is-light">Special RZP: ${ecSwap(rzp.DRm)}</span>`);
@@ -1134,7 +1170,10 @@ function search() {
                 const st2 = sliceTag(slicePairsOf(p));
                 if (st2) tags.push(st2);
                 if (p.kind=="HTR") {
-                    h += nodeHtml({moves: segMovesHtml(p), kind: "HTR", count, tags, extra: htrChainHtml(st)});
+                    // DR の時点ですでに HTR なら(0手)HTR の段は出さない
+                    if (p.moves.length>0 || p.diff!=0) {
+                        h += nodeHtml({moves: segMovesHtml(p), kind: "HTR", count, tags, extra: htrChainHtml(st)});
+                    }
                     if (st.lsx && st.lsx.insert) {
                         h += lsFinishHtml(dr, st, p.total);
                         break;
@@ -1159,12 +1198,17 @@ function search() {
                 const htr = segs[0];
                 const chain = st.htrSteps.map((y, i) => i==0 ? y.subset : `${y.move}${y.slice?" (slice)":""} ${y.subset}`).join(" → ");
                 const hm = segMovesText(htr);
-                const lines = [`${hm}${hm==""?"":" "}// HTR${htr.inverse?" (inverse)":""} (${chain} → HTR)${qtMark} (${countText(htr.moves.length, htr.diff, htr.total)})`];
+                const lines = [];
+                // DR の時点ですでに HTR(スライス修正を HTR の後に回したルートなど)なら HTR の行は出さない
+                if (htr.moves.length>0 || htr.diff!=0) {
+                    lines.push(`${hm}${hm==""?"":" "}// HTR${htr.inverse?" (inverse)":""} (${chain} → HTR)${qtMark} (${countText(htr.moves.length, htr.diff, htr.total)})`);
+                }
                 const skLen = skeletonLength(x);
                 lines.push(`${x.lsMoves.join(" ")}${x.lsMoves.length?" ":""}// LS [FR (${dr.axis}): ${frText(st)}, Pensuke: ${pensukeText(st)}] (${countText(x.lsMoves.length, skLen-(htr.total+x.lsMoves.length), skLen)})`);
                 lines.push(`Skeleton: ${skeletonText(x, false)} (${skeletonLength(x)})`);
                 if (x.insert) {
-                    lines.push(insertText(x));
+                    // インサートで増えた手数(画面の finish の段と同じ数え方)
+                    lines.push(`${insertText(x)} // finish (${countText(x.solution.length-skLen, 0, x.solution.length)})`);
                     lines.push(`Solution: ${x.solution.join(" ")} (${x.solution.length})`);
                 } else {
                     lines.push("(スライスインサート 2か所以内では揃わず)");
@@ -1303,6 +1347,8 @@ function search() {
 
             const li = document.createElement("li");
             li.innerHTML = html;
+            // 表示切り替え(RZP / AR)の目印
+            li.className = rzp.ar ? "edh-route-ar" : "edh-route-rzp";
             eo.appendChild(li);
 
             if (isSpecialRZP(rzp)) {
@@ -1319,6 +1365,7 @@ function search() {
             elDRDepthNum.textContent = ""+data.depth;
         }
         if (data.type=="dr") {
+            edhCountRoute(data.dr.rzp.ar ? "ar" : "rzp");
             const dr = data.dr;
 
             drNumber++;
@@ -1529,7 +1576,8 @@ function search() {
                 n = rzp.normal.length+rzp.inverse.length;
                 let diff = rzp.moves-n;
                 const specialMark = isSpecialRZP(rzp) ? ` [Special RZP: ${ecSwap(rzp.DRm)}]` : "";
-                solution += `${movesStr}${movesStr==""?"":" "}// RZP${specialMark} (${rzpInfoString(rzp)}) (${n}${diff!=0?""+diff:""}/${eo.moves+rzp.moves})\n`;
+                const rzpLabel = rzp.ar ? `AR (${rzp.axis}, QT on ${rzp.arAxis}, AR → DR ${rzp.arDist})` : `RZP${specialMark} (${rzpInfoString(rzp)})`;
+                solution += `${movesStr}${movesStr==""?"":" "}// ${rzpLabel} (${n}${diff!=0?""+diff:""}/${eo.moves+rzp.moves})\n`;
             }
 
             movesStr = movesString(dr);
@@ -1642,7 +1690,11 @@ function search() {
             xdrOnEnd(data);
         }
         if (data.type=="end") {
+            // 2つのワーカーの両方が終わったら完了
+            pendingEnds--;
+            if (pendingEnds>0) return;
             tabSearchEnd();
+            addHistory(elInput.value);
             workerBusy = false;
             elStart.style.display = "block";
             elStop.style.display = "none";
@@ -1651,7 +1703,7 @@ function search() {
     };
 
     // ワーカーは結果をまとめて(batch)送ってくる。
-    worker.onmessage = e => {
+    const onWorkerMessage = e => {
         if (e.data.type=="batch") {
             for (const d of e.data.items) {
                 handleMessage(d);
@@ -1660,8 +1712,10 @@ function search() {
             handleMessage(e.data);
         }
     };
+    worker.onmessage = onWorkerMessage;
+    workerX.onmessage = onWorkerMessage;
 
-    worker.postMessage({
+    const message = {
         scramble: scramble,
         EOMaxDepth: eoMaxDepth,
         EOMaxNumber: toLimit(eoMaxNumber),
@@ -1671,6 +1725,10 @@ function search() {
         RZPMaxDepth: rzpMaxDepth,
         RZPMaxNumber: toLimit(rzpMaxNumber),
         RZPNiss: rzpNiss,
+        ARUse: elARUse.checked,
+        ARMaxDepth: +elARMaxDepth.value,
+        ARMaxNumber: toLimit(+elARMaxNumber.value),
+        ARNiss: elARNiss.value,
         DRMaxDepth: drMaxDepth,
         DRMaxNumber: toLimit(drMaxNumber),
         DRNiss: drNiss,
@@ -1688,7 +1746,11 @@ function search() {
         finishMaxDepth: finishMaxDepth,
         MoveFilter: {htr: +elMaxHTR.value, ls: +elMaxLS.value, fin: +elMaxFin.value},
         XDR: xdrSettings,
-    });
+    };
+    // EDH のワーカーには non-EDH を探させない。non-EDH は別のワーカーで同時に。
+    pendingEnds = xdrSettings.use ? 2 : 1;
+    worker.postMessage({...message, XDR: {...xdrSettings, use: false}});
+    if (xdrSettings.use) workerX.postMessage({...message, OnlyXDR: true});
 }
 
 for (let e of [
@@ -1700,6 +1762,7 @@ for (let e of [
     elRZPMaxDepth,
     elRZPMaxNumber,
     elRZPNiss,
+    elARUse, elARMaxDepth, elARMaxNumber, elARNiss,
     elDRMaxDepth,
     elDRMaxNumber,
     elDRNiss,
@@ -1718,6 +1781,9 @@ for (let e of [
 
 elRZPUse.addEventListener("input", () => {
     elRZP.style.display = elRZPUse.checked?"":"none";
+});
+elARUse.addEventListener("input", () => {
+    elAR.style.display = elARUse.checked?"":"none";
 });
 
 elShowShortestDROnly.addEventListener("input", () => {
@@ -1744,6 +1810,11 @@ elReset.addEventListener("click", () => {
     elRZPMaxDepth.value = "5";
     elRZPMaxNumber.value = "256";
     elRZPNiss.value = "before";
+    elARUse.checked = true;
+    elAR.style.display = "";
+    elARMaxDepth.value = "5";
+    elARMaxNumber.value = "64";
+    elARNiss.value = "before";
     elDRMaxDepth.value = "11";
     elDRMaxNumber.value = "256";
     elDRNiss.value = "before";
@@ -2015,6 +2086,7 @@ const XDR_KINDS = {
     wrong: {label: "wrong-axis", title: "EO軸と同じ軸の DR(wrong-axis DR)"},
     pseudo: {label: "pseudo DR", title: "8fe の DR-2s から2スライスで DR(DR-RLUD)"},
     eofree: {label: "EO-free", title: "Slice EO から、EO を揃えずに(トリガー内でEOが揃って)DR"},
+    cofirst: {label: "CO-first", title: "EO を使わず、コーナーだけの DR(cDR)→ DR-fe → スライスで DR"},
 };
 const XDR_SLICE_NAME = {"U/D": "E-slice", "F/B": "S-slice", "R/L": "M-slice"};
 const elXDRUse = document.getElementById("xdr_use");
@@ -2029,6 +2101,7 @@ const elXDRMaxNumber = document.getElementById("xdr_max_number");
 const elXDRNiss = document.getElementById("xdr_niss");
 const elXDRUseEO = document.getElementById("xdr_use_eo");
 const elXDRRzpDepth = document.getElementById("xdr_rzp_depth");
+const elXDRRzpStep = document.getElementById("xdr_rzp_step");
 const elXDRRestrict = document.getElementById("xdr_restrict");
 const elXDRSwitch = document.getElementById("xdr_switch");
 const elXDRLate = document.getElementById("xdr_late");
@@ -2045,17 +2118,26 @@ const elXDRBest = document.getElementById("xdr_best");
 const elXDRStatus = document.getElementById("xdr_status");
 const elXDRFilters = document.getElementById("xdr_filters");
 const elXDRBody = document.getElementById("xdr_body");
+const elXDRCdrDepth = document.getElementById("xdr_cdr_depth");
+const elXDRCdrNiss = document.getElementById("xdr_cdr_niss");
+const elXDRCoFeDepth = document.getElementById("xdr_cofe_depth");
+const elXDRCoSwitch = document.getElementById("xdr_co_switch");
 
 const XDR_DEFAULTS = {
     use: false,
-    types: {fe: true, wrong: true, pseudo: true, eofree: true},
+    types: {fe: true, wrong: true, pseudo: true, eofree: true, cofirst: true},
+    cdr_depth: 5, cdr_niss: "both", cofe_depth: 11, co_switch: "switch",
     seo_depth: 2, xs_depth: 9, dr_depth: 14, max_number: 8, niss: "both", use_eo: true,
-    rzp_depth: 4, restrict: false, trig: null, cases: null, switch_niss: "switch", late: true,
+    rzp_depth: 4, rzp_step: 99, restrict: false, trig: null, cases: null, switch_niss: "switch", late: true,
     fix_niss2: "switch", max_htr: 0, max_ls: 0, max_fin: 0,
 };
 {
     for (let i=0; i<=3; i++) elXDRSeoDepth.add(new Option(""+i, ""+i));
+    for (let i=0; i<=7; i++) elXDRCdrDepth.add(new Option(""+i, ""+i));
+    for (let i=4; i<=13; i++) elXDRCoFeDepth.add(new Option(""+i, ""+i));
     for (let i=0; i<=8; i++) elXDRRzpDepth.add(new Option(""+i, ""+i));
+    elXDRRzpStep.add(new Option("—", "99"));
+    for (let i=0; i<=8; i++) elXDRRzpStep.add(new Option(""+i, ""+i));
     for (let i=4; i<=12; i++) elXDRXsDepth.add(new Option(""+i, ""+i));
     for (let i=6; i<=16; i++) elXDRDRDepth.add(new Option(""+i, ""+i));
     for (let i=1; i<=64; i*=2) elXDRMaxNumber.add(new Option(""+i, ""+i));
@@ -2080,6 +2162,7 @@ function applyXDRSettings(c) {
     elXDRNiss.value = c.niss;
     elXDRUseEO.checked = c.use_eo;
     elXDRRzpDepth.value = ""+c.rzp_depth;
+    elXDRRzpStep.value = ""+(c.rzp_step===undefined ? 99 : c.rzp_step);
     elXDRRestrict.checked = !!c.restrict;
     elXDRSwitch.value = c.switch_niss || "switch";
     elXDRLate.checked = c.late!==false;
@@ -2087,6 +2170,10 @@ function applyXDRSettings(c) {
     elXDRMaxHTR.value = ""+(c.max_htr || 0);
     elXDRMaxLS.value = ""+(c.max_ls || 0);
     elXDRMaxFin.value = ""+(c.max_fin || 0);
+    elXDRCdrDepth.value = ""+(c.cdr_depth ?? 5);
+    elXDRCdrNiss.value = c.cdr_niss || "both";
+    elXDRCoFeDepth.value = ""+(c.cofe_depth ?? 11);
+    elXDRCoSwitch.value = c.co_switch || "switch";
     for (const el of elXDRTrig) el.checked = c.trig ? c.trig.includes(el.id.slice(9)) : true;
     for (const k of DR_CASES) elXDRCase[k].checked = c.cases ? c.cases.includes(k) : true;
     elXDRBody.classList.toggle("is-off", !c.use);
@@ -2101,7 +2188,8 @@ function readXDRSettings() {
         use: elXDRUse.checked, types,
         seo_depth: +elXDRSeoDepth.value, xs_depth: +elXDRXsDepth.value, dr_depth: +elXDRDRDepth.value,
         max_number: +elXDRMaxNumber.value, niss: elXDRNiss.value, use_eo: elXDRUseEO.checked,
-        rzp_depth: +elXDRRzpDepth.value, restrict: elXDRRestrict.checked, switch_niss: elXDRSwitch.value, late: elXDRLate.checked,
+        rzp_depth: +elXDRRzpDepth.value, rzp_step: +elXDRRzpStep.value, restrict: elXDRRestrict.checked, switch_niss: elXDRSwitch.value, late: elXDRLate.checked,
+        cdr_depth: +elXDRCdrDepth.value, cdr_niss: elXDRCdrNiss.value, cofe_depth: +elXDRCoFeDepth.value, co_switch: elXDRCoSwitch.value,
         ver: 2, fix_niss2: elXDRFixNiss.value, max_htr: +elXDRMaxHTR.value, max_ls: +elXDRMaxLS.value, max_fin: +elXDRMaxFin.value,
         trig: elXDRTrig.filter(el => el.checked).map(el => el.id.slice(9)),
         cases: DR_CASES.filter(k => elXDRCase[k].checked),
@@ -2112,15 +2200,18 @@ function readXDRSettings() {
         use: c.use, types,
         seoMaxDepth: c.seo_depth, xsMaxDepth: c.xs_depth, drMaxDepth: c.dr_depth,
         maxNumber: toLimit(c.max_number), niss: c.niss, useEO: c.use_eo,
-        rzpMaxDepth: c.rzp_depth, restrictTrigger: c.restrict, rzpDRMs: c.trig, drCases: c.cases,
+        rzpMaxDepth: c.rzp_depth, rzpStepMax: c.rzp_step===undefined ? 99 : c.rzp_step, restrictTrigger: c.restrict, rzpDRMs: c.trig, drCases: c.cases,
         switchAfterRZP: c.switch_niss=="switch",
         fixSwitch: c.fix_niss2=="switch",
         moveFilter: {htr: c.max_htr, ls: c.max_ls, fin: c.max_fin},
         lateFix: c.late,
+        co: {cdrDepth: c.cdr_depth, cdrNiss: c.cdr_niss, feDepth: c.cofe_depth, switchNiss: c.co_switch=="switch",
+            maxCDR: 150, perCDR: 3, maxFe: 400, timeLimit: 4000},
     };
 }
 for (const el of [elXDRUse, ...Object.values(elXDRType), elXDRSeoDepth, elXDRXsDepth, elXDRDRDepth, elXDRMaxNumber, elXDRNiss, elXDRUseEO,
-    elXDRRzpDepth, elXDRRestrict, elXDRSwitch, elXDRLate, elXDRFixNiss, elXDRMaxHTR, elXDRMaxLS, elXDRMaxFin,
+    elXDRCdrDepth, elXDRCdrNiss, elXDRCoFeDepth, elXDRCoSwitch,
+    elXDRRzpDepth, elXDRRzpStep, elXDRRestrict, elXDRSwitch, elXDRLate, elXDRFixNiss, elXDRMaxHTR, elXDRMaxLS, elXDRMaxFin,
     ...elXDRTrig, ...Object.values(elXDRCase)]) {
     el.addEventListener("input", search);
 }
@@ -2198,6 +2289,12 @@ const xdrCFirst = drm => { const [e, c] = drm.slice(0, -1).split("e"); return `$
 // sEO の段(ツリーの根)
 function xdrSeoParts(r) {
     const inv = r.side=="inverse";
+    if (r.cofirst) {
+        // CO-first: 根は cDR(コーナーだけの DR、センター無視)
+        const tags = inv ? [`<span class="tag is-light">NISS (inverse)</span>`] : [];
+        return {label: "cDR", moves: xdrMoves(r.seo, inv), n: r.seo.length,
+            meta: [`${r.cdrC} colors on ${r.cdrP}`, r.cdrC==r.cdrP ? "centers OK" : "centers off", ...(r.cdrCase ? [r.cdrCase] : [])], tags};
+    }
     const label = r.fromEO ? "EO" : (r.mis ? "msEO" : "sEO");
     const moves = inv ? xdrMoves(r.seo, true) : [xdrMoves(r.pre, true), xdrMoves(r.seo, false)].filter(x => x).join(" ");
     const n = r.pre.length+r.seo.length;
@@ -2219,13 +2316,13 @@ function xdrHeadParts(r, dr, H) {
     const n1 = seo.n, nr = rzpMoves.length, n2 = r.xsMoves.length;
     const partial = !r.fix;
     const xsIsDR = !partial && r.fix.length==0;
-    const xsLabel = partial ? "DR-Xs" : (r.kind=="pseudo" ? "pseudo DR" : (xsIsDR ? "DR" : `DR-${r.xs}s`));
+    const xsLabel = partial ? "DR-Xs" : (r.kind=="pseudo" ? "pseudo DR" : (xsIsDR ? "DR" : (r.cofirst ? "DR-fe" : `DR-${r.xs}s`)));
     const centers = r.P==r.c ? "centers OK" : "centers off";
     const xsMeta = xsIsDR
         ? [dr.axis, `${dr.htrSubset[2]}QT`, `HTR-${H.ecSwap(dr.HTRm)}`, dr.hyperParity, dr.htrSubset]
-        : [`${r.c} colors on ${r.P}`, `${r.fe}fe`, centers];
+        : [`${r.c} colors on ${r.P}`, `${r.fe}fe`, centers, ...(r.xsCase ? [r.xsCase] : [])];
     const xsTags = [];
-    if (switched) xsTags.push(`<span class="tag is-link is-light" title="RZP-Xs の後に NISS で反対側へ">NISS → ${xsSide}</span>`);
+    if (switched) xsTags.push(`<span class="tag is-link is-light" title="${r.cofirst ? "cDR" : "RZP-Xs"} の後に NISS で反対側へ">NISS → ${xsSide}</span>`);
     if (r.trigger) xsTags.push(`<span class="tag is-light" title="DR trigger">trigger: ${r.trigger}</span>`);
     const seoHtml = H.nodeHtml({moves: seo.moves, kind: seo.label, count: H.countText(n1, 0, n1), metas: [seo.meta], tags: seo.tags});
     const rzpHtml = H.nodeHtml({moves: xdrMoves(rzpMoves, inv), kind: "RZP-Xs", count: H.countText(nr, 0, n1+nr),
@@ -2236,11 +2333,15 @@ function xdrHeadParts(r, dr, H) {
         rzp: `r:${r.seoId}|${rzpMoves.join(" ")}|${r.P}|${r.rzpDRM}`,
         xs: `x:${r.seoId}|${rzpMoves.join(" ")}|${r.P}|${xsSide}|${r.xsMoves.join(" ")}`,
     };
-    const lines = [
+    const lines = r.cofirst ? [
+        `${seo.moves}${seo.moves?" ":""}// cDR (${r.cdrC} colors on ${r.cdrP}${r.cdrCase ? ", "+r.cdrCase : ""}) (${n1}/${n1})`,
+    ] : [
         `${seo.moves}${seo.moves?" ":""}// ${seo.label} (${r.e} axis, ${XDR_SLICE_NAME[r.c]}) (${n1}/${n1})`,
         `${xdrMoves(rzpMoves, inv)}${nr?" ":""}// RZP-Xs (DR-${xdrCFirst(r.rzpDRM || "0e0c")}) (${nr}/${n1+nr})`,
-        `${xdrMoves(r.xsMoves, invX)}${n2?" ":""}// ${xsLabel} (${xsIsDR ? `${dr.axis}, ${dr.htrSubset}` : `${r.c} colors on ${r.P}, ${r.fe}fe`}${r.trigger ? `, trigger ${r.trigger}` : ""}) (${n2}/${n1+nr+n2})`,
     ];
+    lines.push(
+        `${xdrMoves(r.xsMoves, invX)}${n2?" ":""}// ${xsLabel} (${xsIsDR ? `${dr.axis}, ${dr.htrSubset}` : `${r.c} colors on ${r.P}, ${r.fe}fe${r.xsCase ? ", "+r.xsCase : ""}`}${r.trigger ? `, trigger ${r.trigger}` : ""}) (${n2}/${n1+nr+n2})`,
+    );
     return {seoHtml, rzpHtml, xsHtml, keys, lines, xsIsDR, invX, n1, nr, n2};
 }
 
@@ -2281,7 +2382,8 @@ function xdrXsUl(r, dr, H) {
     const p = xdrHeadParts(r, dr, H);
     const s = xdrSeoNode(r, H);
     s.ul.style.display = "";
-    const rz = xdrNode(s.ul, p.keys.rzp, p.rzpHtml, "xdr-rzp");
+    // CO-first は RZP-Xs の段がない(cDR の下に DR-fe)
+    const rz = r.cofirst ? s : xdrNode(s.ul, p.keys.rzp, p.rzpHtml, "xdr-rzp");
     rz.ul.style.display = "";
     const xs = xdrNode(rz.ul, p.keys.xs, p.xsHtml, "xdr-xs");
     xs.ul.style.display = "";
@@ -2358,7 +2460,7 @@ function xdrAdd(data, H) {
     }
     if (finish) {
         lines.push(H.finishStagesText(finish, dr, num));
-        lines.push(`Solution: ${solution} (${num})`);
+        if (!lines.join("\n").includes("Solution: ")) lines.push(`Solution: ${solution} (${num})`);
     }
 
     const headTop = `
@@ -2393,7 +2495,7 @@ function xdrAdd(data, H) {
         setTabBest("xdr", num);
         // いちばん短いルートは、ツリーの上に全段を表示する
         elXDRBest.innerHTML = `<div class="xdr-item k-${r.kind}"><p class="xdr-best-label">Best</p>${head}
-            <div class="steps">${p.seoHtml}${p.rzpHtml}${p.xsHtml}${steps}</div></div>`;
+            <div class="steps">${p.seoHtml}${r.cofirst ? "" : p.rzpHtml}${p.xsHtml}${steps}</div></div>`;
         elXDRBest.style.display = "";
         bindCopy(elXDRBest);
     }
@@ -2506,3 +2608,245 @@ function routeSolutionOf(finish, fallbackMoves) {
     // 打ち消しを整理した解の手数(NISS の継ぎ目の打ち消しも含む)
     return {moves: fallbackMoves, num: fallbackMoves.trim().split(/\s+/).filter(x => x).length};
 }
+
+
+// ===== スクランブル履歴 =====
+//  探索が終わったスクランブルを保存し、ポップアップの一覧から選べる。
+const HISTORY_KEY = "dr_finder_history";
+const elHistoryModal = document.getElementById("history_modal");
+const elHistoryList = document.getElementById("history_list");
+function loadHistory() {
+    try { return JSON.parse(localStorage.getItem(HISTORY_KEY)) || []; } catch (e) { return []; }
+}
+function saveHistory(h) {
+    try { localStorage.setItem(HISTORY_KEY, JSON.stringify(h.slice(0, 100))); } catch (e) {}
+}
+function addHistory(text) {
+    const t = (text || "").trim();
+    if (!t) return;
+    const best = [...document.querySelectorAll(".rtab-best")].map(x => x.textContent.trim());
+    let h = loadHistory();
+    const now = Date.now();
+    // 入力の途中で探したもの(直前の項目の続き・削った形)は置き換える
+    if (h.length>0 && now-h[0].time<120000 && (t.startsWith(h[0].text) || h[0].text.startsWith(t))) h.shift();
+    h = h.filter(x => x.text!=t);
+    h.unshift({text: t, time: now, edh: best[0] || "", xdr: best[1] || ""});
+    saveHistory(h);
+    if (!elHistoryModal.hidden) renderHistory();
+}
+function renderHistory() {
+    const h = loadHistory();
+    elHistoryList.textContent = "";
+    if (h.length==0) {
+        const li = document.createElement("li");
+        li.className = "hist-empty";
+        li.textContent = "まだ履歴がありません。探索が終わったスクランブルがここに残ります。";
+        elHistoryList.appendChild(li);
+        return;
+    }
+    h.forEach((x, i) => {
+        const li = document.createElement("li");
+        const pick = document.createElement("button");
+        pick.type = "button";
+        pick.className = "hist-pick";
+        const d = new Date(x.time);
+        const pad = n => String(n).padStart(2, "0");
+        const when = `${d.getFullYear()}/${pad(d.getMonth()+1)}/${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+        const best = [x.edh && x.edh!="—" ? `EDH ${x.edh}` : "", x.xdr && x.xdr!="—" ? `non-EDH ${x.xdr}` : ""].filter(Boolean).join(" · ");
+        pick.innerHTML = `<span class="hist-scr"></span><span class="hist-meta"></span>`;
+        pick.querySelector(".hist-scr").textContent = x.text;
+        pick.querySelector(".hist-meta").textContent = when+(best ? " · best "+best : "");
+        pick.addEventListener("click", () => {
+            elInput.value = x.text;
+            closeHistory();
+            search();
+        });
+        const del = document.createElement("button");
+        del.type = "button";
+        del.className = "hist-del";
+        del.title = "この履歴を削除";
+        del.setAttribute("aria-label", "この履歴を削除");
+        del.textContent = "×";
+        del.addEventListener("click", () => {
+            const hh = loadHistory();
+            hh.splice(i, 1);
+            saveHistory(hh);
+            renderHistory();
+        });
+        li.append(pick, del);
+        elHistoryList.appendChild(li);
+    });
+}
+function openHistory() {
+    renderHistory();
+    elHistoryModal.hidden = false;
+    document.getElementById("history_close").focus();
+}
+function closeHistory() {
+    elHistoryModal.hidden = true;
+}
+document.getElementById("history_open").addEventListener("click", openHistory);
+document.getElementById("history_close").addEventListener("click", closeHistory);
+document.getElementById("history_clear").addEventListener("click", () => {
+    saveHistory([]);
+    renderHistory();
+});
+elHistoryModal.addEventListener("click", e => { if (e.target==elHistoryModal) closeHistory(); });
+document.addEventListener("keydown", e => { if (e.key=="Escape" && !elHistoryModal.hidden) closeHistory(); });
+
+// ===== 設定のプリセット =====
+//  設定欄のすべての入力(EDH・non-EDH)を名前をつけて保存し、呼び出す。
+const PRESET_KEY = "dr_finder_presets";
+const elPresetList = document.getElementById("preset_list");
+const elPresetName = document.getElementById("preset_name");
+const elPresetMsg = document.getElementById("preset_msg");
+const PRESET_SKIP = new Set(["preset_list", "preset_name"]);
+function settingControls() {
+    return [...document.querySelectorAll("#settings_panel input[id], #settings_panel select[id]")].filter(el => !PRESET_SKIP.has(el.id));
+}
+function loadPresets() {
+    try { return JSON.parse(localStorage.getItem(PRESET_KEY)) || []; } catch (e) { return []; }
+}
+function savePresets(p) {
+    try { localStorage.setItem(PRESET_KEY, JSON.stringify(p)); } catch (e) {}
+}
+function renderPresets(selected) {
+    const p = loadPresets();
+    elPresetList.textContent = "";
+    if (p.length==0) elPresetList.add(new Option("(保存したプリセットはありません)", ""));
+    for (const x of p) elPresetList.add(new Option(x.name, x.name));
+    if (selected) elPresetList.value = selected;
+}
+function presetMessage(t) {
+    elPresetMsg.textContent = t;
+}
+document.getElementById("preset_save").addEventListener("click", () => {
+    const name = elPresetName.value.trim() || `Preset ${new Date().toLocaleString()}`;
+    const values = {};
+    for (const el of settingControls()) values[el.id] = el.type=="checkbox" ? el.checked : el.value;
+    const p = loadPresets().filter(x => x.name!=name);
+    p.push({name, values, time: Date.now()});
+    savePresets(p);
+    renderPresets(name);
+    elPresetName.value = "";
+    presetMessage(`「${name}」を保存しました。`);
+});
+document.getElementById("preset_load").addEventListener("click", () => {
+    const x = loadPresets().find(x => x.name==elPresetList.value);
+    if (!x) return;
+    // 値を入れてから表示の切り替え(input イベント)を流し、最後に1回だけ探索する
+    suppressSearch = true;
+    try {
+        for (const el of settingControls()) {
+            if (!(el.id in x.values)) continue;
+            if (el.type=="checkbox") el.checked = !!x.values[el.id];
+            else el.value = x.values[el.id];
+        }
+        for (const el of settingControls()) el.dispatchEvent(new Event("input"));
+    } finally {
+        suppressSearch = false;
+    }
+    presetMessage(`「${x.name}」を読み込みました。`);
+    search();
+});
+document.getElementById("preset_delete").addEventListener("click", () => {
+    const name = elPresetList.value;
+    if (!name) return;
+    savePresets(loadPresets().filter(x => x.name!=name));
+    renderPresets();
+    presetMessage(`「${name}」を削除しました。`);
+});
+renderPresets();
+
+
+// ===== EDH の表示切り替え(RZP / AR)=====
+//  non-EDH の DR-fe / wrong-axis と同じく、チップで RZP 経由・AR 経由のルートだけを表示できる。
+const elEDHFilters = document.getElementById("edh_filters");
+let edhFilter = "all";
+let edhCounts = {rzp: 0, ar: 0};
+function edhRenderFilters() {
+    const chip = (k, label, n, title) =>
+        `<button type="button" class="xchip ${k=="all" ? "" : "k-"+k} ${edhFilter==k ? "is-on" : ""}" data-k="${k}" title="${title}" ${k!="all" && !n ? "disabled" : ""}>${label} <b>${n}</b></button>`;
+    elEDHFilters.innerHTML =
+        chip("all", "All", edhCounts.rzp+edhCounts.ar, "すべての DR") +
+        chip("rzp", "RZP", edhCounts.rzp, "EO → RZP → DR") +
+        chip("ar", "AR", edhCounts.ar, "EO → AR → DR(DR 軸の quarter turn なし)");
+    elEDHFilters.style.display = edhCounts.ar>0 || edhFilter!="all" ? "" : "none";
+}
+function edhApplyFilter() {
+    elDRs.classList.toggle("only-rzp", edhFilter=="rzp");
+    elDRs.classList.toggle("only-ar", edhFilter=="ar");
+}
+function edhCountRoute(k) {
+    edhCounts[k]++;
+    edhRenderFilters();
+}
+function edhResetFilters() {
+    edhCounts = {rzp: 0, ar: 0};
+    edhRenderFilters();
+}
+elEDHFilters.addEventListener("click", e => {
+    const b = e.target.closest("button[data-k]");
+    if (!b || b.disabled) return;
+    edhFilter = b.dataset.k;
+    edhApplyFilter();
+    edhRenderFilters();
+});
+edhApplyFilter();
+
+// ===== スマホ: スクランブルを画面上部に固定表示 =====
+//  スクランブル欄(入力欄)が画面から外れたら、上部に1行で出す。長いときは文字を小さくして1行に収める。
+const elScrSticky = document.getElementById("scr_sticky");
+const elScrStickyText = document.getElementById("scr_sticky_text");
+const elParsedScramble = document.getElementById("scramble");
+const mqPhone = window.matchMedia("(max-width: 1023px)");
+let scrInputVisible = true;
+function stickyScrambleText() {
+    const t = (elParsedScramble && elParsedScramble.textContent.trim()) || elInput.value.replace(/\/\/.*$/gm, "").replace(/\s+/g, " ").trim();
+    return t;
+}
+function fitStickyText() {
+    // 1行に収まるまで文字を小さくする(9px まで。それでも長ければ末尾を省略)
+    let size = 15;
+    elScrStickyText.style.fontSize = size+"px";
+    while (size>9 && elScrStickyText.scrollWidth>elScrStickyText.clientWidth) {
+        size -= 0.5;
+        elScrStickyText.style.fontSize = size+"px";
+    }
+}
+function updateStickyScramble() {
+    const text = stickyScrambleText();
+    const show = mqPhone.matches && !scrInputVisible && text!="";
+    elScrSticky.hidden = !show;
+    document.body.classList.toggle("scr-sticky-on", show);
+    if (show) {
+        if (elScrStickyText.textContent!=text) elScrStickyText.textContent = text;
+        fitStickyText();
+        // 上に固定している結果のタブを、このバーの下にずらす
+        document.body.style.setProperty("--scr-h", elScrSticky.offsetHeight+"px");
+    }
+}
+if ("IntersectionObserver" in window) {
+    new IntersectionObserver(entries => {
+        scrInputVisible = entries[entries.length-1].isIntersecting;
+        updateStickyScramble();
+    }, {threshold: 0}).observe(elInput);
+}
+mqPhone.addEventListener("change", updateStickyScramble);
+window.addEventListener("resize", () => { if (!elScrSticky.hidden) fitStickyText(); });
+elInput.addEventListener("input", updateStickyScramble);
+const goToScramble = () => {
+    elInput.scrollIntoView({behavior: "smooth", block: "center"});
+};
+elScrSticky.addEventListener("click", goToScramble);
+elScrSticky.addEventListener("keydown", e => { if (e.key=="Enter" || e.key==" ") { e.preventDefault(); goToScramble(); } });
+
+// 表示切り替えのチップをタブのすぐ下に固定するため、タブの高さを CSS に渡す
+(() => {
+    const tabs = document.querySelector(".result-tabs");
+    if (!tabs) return;
+    const set = () => document.documentElement.style.setProperty("--tabs-h", (tabs.offsetHeight-6)+"px");
+    set();
+    if ("ResizeObserver" in window) new ResizeObserver(set).observe(tabs);
+    window.addEventListener("resize", set);
+})();

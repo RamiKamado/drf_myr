@@ -124,7 +124,10 @@
         <section class="card">
           <div class="card-head">
             <h2>Scramble <span class="has-text-weight-normal" style="color: var(--muted); font-size: 13px">(+ part of your solution)</span></h2>
-            <button id="random" class="button is-small is-light">Random</button>
+            <div style="display: flex; gap: 6px; flex-shrink: 0">
+              <button id="history_open" class="button is-small is-light" type="button" title="過去に探したスクランブル">History</button>
+              <button id="random" class="button is-small is-light">Random</button>
+            </div>
           </div>
           <textarea id="input" class="textarea" placeholder="R' U' F R' D F2 D F2 L2 U R2 U' F2 R2 U' R2 F' D2 L2 U L2 R U2 B2 R' U' F
 
@@ -181,7 +184,7 @@
           .matrix .mh { font-size: 11px; color: var(--muted); text-align: center; }
           .matrix .ml { font-size: 13px; font-weight: 600; line-height: 1.2; }
           .matrix .ml small { display: block; font-weight: 400; color: var(--muted); font-size: 11px; }
-          #rzp { display: contents; }
+          #rzp, #ar { display: contents; }
           .matrix .na { text-align: center; color: #b4bcc8; }
           .select.is-fullwidth select { width: 100%; }
           @media (max-width: 600px) {
@@ -228,6 +231,7 @@
           .chip-wrong input:checked + span { background: #b3261e; border-color: #b3261e; }
           .chip-pseudo input:checked + span { background: #6b3fb8; border-color: #6b3fb8; }
           .chip-eofree input:checked + span { background: #9a5b00; border-color: #9a5b00; }
+          .chip-cofirst input:checked + span { background: #2f6f3e; border-color: #2f6f3e; }
           .field-label-s span { font-weight: 400; color: var(--muted); font-size: 12.5px; }
         </style>
         <section id="settings_panel" class="card settings" style="padding: 0" aria-label="Settings">
@@ -235,12 +239,31 @@
             <h2>Settings</h2>
             <button type="button" id="settings_close" class="button is-light" aria-label="設定を閉じる">閉じる</button>
           </div>
+          <details class="group">
+            <summary>Presets <small>save / load settings</small></summary>
+            <div class="group-body preset-box">
+              <div class="preset-row">
+                <div class="select is-small is-fullwidth"><select id="preset_list" aria-label="保存した設定"></select></div>
+                <button type="button" id="preset_load" class="button is-small is-link is-light">読み込む</button>
+                <button type="button" id="preset_delete" class="button is-small is-light">削除</button>
+              </div>
+              <div class="preset-row">
+                <input type="text" id="preset_name" class="input is-small" placeholder="プリセット名" maxlength="40" aria-label="プリセット名">
+                <button type="button" id="preset_save" class="button is-small is-link">今の設定を保存</button>
+              </div>
+              <p class="sub" id="preset_msg">EDH・non-EDH を含む、すべての設定を保存します。</p>
+            </div>
+          </details>
           <details class="group" data-desktop-open>
             <summary>Search <small>depth / number / NISS</small></summary>
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="rzp_use">
                 <span><b>Use RZP</b><small>Human findable DRs more likely.</small></span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="ar_use">
+                <span><b>Use AR</b><small>EO → AR → DR. AR から DR は DR 軸の quarter turn を使わない(例: R U2 R)。</small></span>
               </label>
               <div class="matrix">
                 <div></div>
@@ -268,7 +291,18 @@
                   </select></div>
                 </div>
 
-                <div class="ml">DR<small>EO+RZP+DR</small></div>
+                <div id="ar">
+                  <div class="ml">AR<small>EO+AR</small></div>
+                  <div class="select is-small is-fullwidth"><select id="ar_max_depth"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="ar_max_number"></select></div>
+                  <div class="select is-small is-fullwidth"><select id="ar_niss">
+                    <option value="never">never</option>
+                    <option value="before">before</option>
+                    <option value="always">always</option>
+                  </select></div>
+                </div>
+
+                <div class="ml">DR<small>EO+RZP/AR+DR</small></div>
                 <div class="select is-small is-fullwidth"><select id="dr_max_depth"></select></div>
                 <div class="select is-small is-fullwidth"><select id="dr_max_number"></select></div>
                 <div class="select is-small is-fullwidth"><select id="dr_niss">
@@ -396,7 +430,7 @@
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="xdr_use">
-                <span><b>Search non-EDH routes</b><small>EDH の探索のあとに、Slice EO から DR-Xs を経由する DR を探します(数秒かかります)。</small></span>
+                <span><b>Search non-EDH routes</b><small>EDH と同時に(別のワーカーで)、Slice EO から DR-Xs を経由する DR と CO-first を探します(数秒かかります)。</small></span>
               </label>
               <div id="xdr_body" class="xdr-settings">
                 <div>
@@ -406,6 +440,7 @@
                     <label class="chip chip-wrong"><input type="checkbox" id="xdr_type_wrong"><span>wrong-axis</span></label>
                     <label class="chip chip-pseudo"><input type="checkbox" id="xdr_type_pseudo"><span>pseudo DR</span></label>
                     <label class="chip chip-eofree"><input type="checkbox" id="xdr_type_eofree"><span>EO-free</span></label>
+                    <label class="chip chip-cofirst"><input type="checkbox" id="xdr_type_cofirst"><span>CO-first</span></label>
                   </div>
                 </div>
                 <div class="matrix xdr-matrix">
@@ -428,12 +463,34 @@
                   <div class="na">–</div>
                   <div class="na">–</div>
 
+                  <div class="ml">RZP-Xs<small>step only</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_rzp_step" aria-label="RZP-Xs step max moves" title="RZP-Xs の段だけの手数の上限(— は制限なし)"></select></div>
+                  <div class="na">–</div>
+                  <div class="na">–</div>
+
                   <div class="ml">DR-Xs<small>total</small></div>
                   <div class="select is-small is-fullwidth"><select id="xdr_xs_depth" aria-label="DR-Xs max depth"></select></div>
                   <div class="na">–</div>
                   <div class="select is-small is-fullwidth"><select id="xdr_switch" aria-label="NISS after RZP-Xs" title="RZP-Xs の後に反対側(NISS)で DR-Xs を探すか">
                     <option value="never">never</option>
                     <option value="switch">RZP後</option>
+                  </select></div>
+
+                  <div class="ml">cDR<small>CO-first</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_cdr_depth" aria-label="cDR max depth" title="コーナーだけの DR(cDR)までの手数"></select></div>
+                  <div class="na">–</div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_cdr_niss" aria-label="cDR NISS">
+                    <option value="normal">normal</option>
+                    <option value="inverse">inverse</option>
+                    <option value="both">both</option>
+                  </select></div>
+
+                  <div class="ml">DR-fe<small>CO-first total</small></div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_cofe_depth" aria-label="CO-first DR-fe max depth" title="cDR から DR-fe(センター無視の DR)までの合計手数"></select></div>
+                  <div class="na">–</div>
+                  <div class="select is-small is-fullwidth"><select id="xdr_co_switch" aria-label="NISS after cDR" title="cDR の後に反対側(NISS)で DR-fe を探すか">
+                    <option value="never">never</option>
+                    <option value="switch">cDR後</option>
                   </select></div>
 
                   <div class="ml">DR<small>total</small></div>
@@ -722,6 +779,8 @@
           }
           .node-eo .kind { background: #e3ebfd; color: #1d47b0; }
           .node-rzp .kind { background: #efe7fb; color: #5b34a0; }
+          .node-ar .kind { background: #fde8d7; color: #9a4b0e; }
+          .node-cdr .kind, .node-drfe .kind { background: #e2f1e6; color: #2f6f3e; text-transform: none; }
           .node-dr .kind { background: #dff3ef; color: #0b6c62; }
           .node-htr .kind { background: #fdeedd; color: #9a4a06; }
           .node-ls .kind, .node-lsfinish .kind { background: #e0f0fb; color: #0b5c8c; }
@@ -754,10 +813,20 @@
           .xchip.is-on { background: var(--k); color: #fff; }
           .xchip:disabled { opacity: .4; cursor: default; }
           span.xchip { cursor: default; }
+          /* 表示切り替えのチップも、タブのすぐ下に固定する */
+          .chip-bar { position: sticky; top: calc(var(--scr-h-on, 0px) + var(--tabs-h, 60px)); z-index: 19;
+            background: var(--bg); margin: 0 -6px 10px; padding: 6px 6px 8px; }
+          .xdr-card .chip-bar { background: var(--card); margin: 0 0 10px; padding: 6px 0 8px; }
+          .k-rzp { --k: #3c5ccf; }
+          .k-ar { --k: #9a4b0e; }
+          /* EDH の表示切り替え: RZP だけ / AR だけ */
+          #drs.only-rzp li.edh-route-ar, #drs.only-ar li.edh-route-rzp { display: none !important; }
+          #drs.only-rzp > li.eo-item:not(:has(li.edh-route-rzp)), #drs.only-ar > li.eo-item:not(:has(li.edh-route-ar)) { display: none !important; }
           .k-fe { --k: #0b7a6e; }
           .k-wrong { --k: #b3261e; }
           .k-pseudo { --k: #6b3fb8; }
           .k-eofree { --k: #9a5b00; }
+          .k-cofirst { --k: #2f6f3e; }
           .k-late { --k: #0e7490; }
           .node-slice .kind { background: #e0f2f7; color: #0e7490; text-transform: none; }
           .xdr-list { list-style: none; margin: 0; padding: 0; }
@@ -766,6 +835,25 @@
           .xdr-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
           .xdr-num { margin-left: auto; font-size: 13px; color: var(--muted); white-space: nowrap; }
           .xdr-num b { color: var(--ink); font-size: 15px; }
+          .preset-box { display: flex; flex-direction: column; gap: 8px; }
+          .preset-row { display: flex; gap: 6px; align-items: center; }
+          .preset-row .select { flex: 1; min-width: 0; }
+          .preset-row input { flex: 1; min-width: 0; }
+          #history_modal { position: fixed; inset: 0; z-index: 60; background: rgba(20, 24, 33, .45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; }
+          #history_modal[hidden] { display: none; }
+          .hist-panel { background: #fff; border-radius: 12px; width: min(680px, 100%); max-height: 84vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
+          .hist-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); gap: 8px; }
+          .hist-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
+          .hist-list { list-style: none; margin: 0; padding: 6px 8px; overflow-y: auto; }
+          .hist-list li { display: flex; gap: 6px; align-items: stretch; border-bottom: 1px solid #edf0f4; }
+          .hist-list li:last-child { border-bottom: 0; }
+          .hist-pick { flex: 1; min-width: 0; text-align: left; background: none; border: 0; padding: 10px 8px; cursor: pointer; border-radius: 8px; color: inherit; font: inherit; }
+          .hist-pick:hover, .hist-pick:focus-visible { background: #f2f5fa; }
+          .hist-scr { display: block; font-weight: 600; font-size: 14px; overflow-wrap: anywhere; white-space: pre-wrap; }
+          .hist-meta { display: block; font-size: 12px; color: var(--muted); margin-top: 2px; }
+          .hist-del { background: none; border: 0; color: var(--muted); cursor: pointer; padding: 0 10px; font-size: 18px; border-radius: 8px; }
+          .hist-del:hover { background: #fdeceb; color: #b42318; }
+          .hist-empty { padding: 24px 16px; color: var(--muted); text-align: center; }
           .move-limits { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
           .move-limits label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
           .xdr-solution { margin: 0 0 8px; font-weight: 700; font-size: 14.5px; overflow-wrap: anywhere; }
@@ -902,6 +990,7 @@
           </div>
         </section>
 
+        <div id="edh_filters" class="xdr-filters chip-bar" style="display: none"></div>
         <div>
           <div id="solution" style="display: none">
             <span class="label">Best solution</span>
@@ -923,7 +1012,7 @@
 
 
         <div>
-          <p id="drs_title" style="display: none"><span class="route-badge rb-edh">EDH</span> Routes (EO → RZP → DR → finish)</p>
+          <p id="drs_title" style="display: none"><span class="route-badge rb-edh">EDH</span> Routes (EO → RZP / AR → DR → finish)</p>
           <ul id="drs" style="display: none"></ul>
         </div>
         </div>
@@ -938,9 +1027,9 @@
             <h2><span class="route-badge rb-xdr">non-EDH</span> DR-fe / wrong-axis / pseudo DR</h2>
             <span id="xdr_status" class="xdr-status"></span>
           </div>
-          <p class="sub xdr-flow">sEO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → LS → finish。DR まで届かなかったルートも表示します。</p>
+          <p class="sub xdr-flow">sEO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → LS → finish。CO-first は cDR → DR-fe → DR。DR まで届かなかったルートも表示します。</p>
+          <div id="xdr_filters" class="xdr-filters chip-bar"></div>
           <div id="xdr_best" style="display: none"></div>
-          <div id="xdr_filters" class="xdr-filters"></div>
           <ul id="xdr_list" class="xdr-list"></ul>
         </section>
         </div>
@@ -978,6 +1067,14 @@
       /* 設定: PC は左の列。スマホは下の歯車から開く全画面の設定画面 */
       .settings-head { display: none; }
       .gear { display: none; }
+      /* スマホ: スクランブル欄が画面から外れたら、上部に1行で固定表示 */
+      #scr_sticky { position: fixed; top: 0; left: 0; right: 0; z-index: 40; background: #1b2230; color: #fff; padding: 8px 12px calc(8px); padding-top: calc(8px + env(safe-area-inset-top)); box-shadow: 0 2px 10px rgba(0,0,0,.25); cursor: pointer; display: flex; align-items: center; gap: 8px; }
+      #scr_sticky[hidden] { display: none; }
+      body.scr-sticky-on .result-tabs { top: var(--scr-h, 38px) !important; }
+      body.scr-sticky-on { --scr-h-on: var(--scr-h, 38px); }
+      #scr_sticky .lbl { flex-shrink: 0; font-size: 11px; font-weight: 700; color: #aab4c5; letter-spacing: .04em; }
+      #scr_sticky .txt { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 700; font-size: 15px; line-height: 1.3; }
+      @media (min-width: 1024px) { #scr_sticky { display: none !important; } }
       @media (max-width: 1023px) {
         .gear { display: inline-flex; color: var(--ink); }
         #settings_panel { display: none; }
@@ -1058,6 +1155,21 @@
         }
       }
     </script>
-    <script src="script.js?v=20261215h"></script>
+    <div id="scr_sticky" hidden role="button" tabindex="0" aria-label="スクランブル欄へ戻る" title="タップでスクランブル欄へ">
+      <span class="lbl">SCR</span><span class="txt" id="scr_sticky_text"></span>
+    </div>
+    <div id="history_modal" hidden role="dialog" aria-modal="true" aria-labelledby="history_title">
+  <div class="hist-panel">
+    <div class="hist-head">
+      <h2 id="history_title">スクランブル履歴</h2>
+      <div style="display: flex; gap: 6px">
+        <button type="button" id="history_clear" class="button is-small is-light">すべて削除</button>
+        <button type="button" id="history_close" class="button is-small">閉じる</button>
+      </div>
+    </div>
+    <ul id="history_list" class="hist-list"></ul>
+  </div>
+</div>
+<script src="script.js?v=20261216c"></script>
   </body>
 </html>
