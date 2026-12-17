@@ -1231,30 +1231,27 @@ class EO {
         this.DRmRL = axis=="U/D" || axis=="F/B" ? `${cube.drBadEdge("R/L")}e${cube.drBadCorner("R/L")}c` : "";
 
         // Bad edge数の変化を記録する。
-        // EO軸自体のクォーターターン(例: F/B軸ならFまたはB)だけがbad edge数を変化させ得るため、
-        // そのクォーターターンの直後だけをチェックポイントとして記録する
-        // (値が変わったかどうかに関わらず記録する。他の軸の手やハーフターンは絶対に変化しないため記録しない)。
-        // このクラス自身のEO判定と同じ順番 (reverse(inverse) -> scramble -> normal) で計算する。
-        // (scramble -> normal -> reverse(inverse) の実行順では終端が0にならないため、この順番が必須)
+        //  どの値も「スクランブルに、そこまでの手を当てた盤面」の bad edge 数。
+        //  inverse 側の手はスクランブルの前に置く手(premove)として当てる。
+        //  始め = スクランブルのまま → inverse 側の手(1手ずつ premove に足す)→ normal 側の手。
+        //  EO 軸の quarter turn だけが bad edge 数を変えるので、その直後だけを記録する。
+        //  (以前は inverse 側の手を、スクランブルの前の「そろった盤面」に当てた値を記録していたため、
+        //   最初の値がスクランブルと関係ない数になり、4 → 6 → 0 のようになっていた)
         {
             const isAxisQT = m => (m[0]==axis[0] || m[0]==axis[2]) && m[m.length-1] != "2";
-            const c2 = new Cube();
-            const progression = [];
-            for (let m of reverse(inverse)) {
-                c2.move(m);
-                if (isAxisQT(m)) {
-                    progression.push(c2.eoBadEdge(axis));
-                }
+            const countAt = (pre, nor) => {
+                const c = new Cube();
+                for (const m of reverse(pre)) c.move(m);
+                for (const m of scramble) c.move(m);
+                for (const m of nor) c.move(m);
+                return c.eoBadEdge(axis);
+            };
+            const progression = [countAt([], [])];
+            for (let j=0; j<inverse.length; j++) {
+                if (isAxisQT(inverse[j])) progression.push(countAt(inverse.slice(0, j+1), []));
             }
-            for (let m of scramble) {
-                c2.move(m);
-            }
-            progression.push(c2.eoBadEdge(axis));
-            for (let m of normal) {
-                c2.move(m);
-                if (isAxisQT(m)) {
-                    progression.push(c2.eoBadEdge(axis));
-                }
+            for (let j=0; j<normal.length; j++) {
+                if (isAxisQT(normal[j])) progression.push(countAt(inverse, normal.slice(0, j+1)));
             }
             this.badEdgeProgression = progression;
         }
@@ -3442,7 +3439,7 @@ function isSolvedBy(scramble, moves) {
 
 // 最適な finish の LS 部分にある「向かい合う面の四分の一回転の組」(U D' など)を
 // スライス + 持ち替えに直して、スケルトンとインサートを作る(解は最適な finish と同じ手順になる)。
-function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
+function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, convertHTR = false) {
     const T = Cube.moveTable;
     const IT = insTables();
     const eq = (a, b) => a.every((v, i) => v==b[i]);
@@ -3454,10 +3451,12 @@ function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
     let map = {U: "U", D: "D", F: "F", B: "B", R: "R", L: "L"};
     const rl = m => map[m[0]]+m.substr(1);
     const skeleton = [...eo.normal, ...rzp.normal, ...dr.normal];
-    const insert = [], lsMoves = [];
+    const insert = [], lsMoves = [], htrSk = [];
     const n = finishNormal.length;
+    // 同じ段(LS どうし、または HTR どうし)の組だけをインサートに直す。HTR の組は convertHTR のときだけ。
+    const sameGroup = i => lsSet.has(i) ? lsSet.has(i+1) : (convertHTR && i+1<n && !lsSet.has(i+1));
     for (let i=0; i<n; i++) {
-        if (lsSet.has(i) && lsSet.has(i+1) && slicePair[i] && slicePair[i+1]) {
+        if (sameGroup(i) && slicePair[i] && slicePair[i+1]) {
             const a = rl(finishNormal[i]), b = rl(finishNormal[i+1]);
             const target = Cube.composite([T[a], T[b]]);
             let found = null;
@@ -3473,7 +3472,7 @@ function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
             if (found.h) {
                 const h2 = IT.relabel[found.r][found.h[0]]+"2";
                 skeleton.push(h2);
-                lsMoves.push(h2);
+                (lsSet.has(i) ? lsMoves : htrSk).push(h2);
             }
             const next = {};
             for (const f of Object.keys(map)) next[f] = IT.relabel[found.r][map[f]];
@@ -3484,11 +3483,12 @@ function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
         const m = rl(finishNormal[i]);
         skeleton.push(m);
         if (lsSet.has(i)) lsMoves.push(m);
+        else htrSk.push(m);
     }
     for (const m of reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])) skeleton.push(rl(m));
     const solution = expandInsertions(skeleton, insert);
     if (!isSolvedBy(scramble, solution)) return null;
-    return {lsMoves, skeleton, insert: markInsertions(insert), solution};
+    return {lsMoves, htrSk, skeleton, insert: markInsertions(insert), solution};
 }
 
 // finish を「HTR」と「LS→finish」に分け、HTR subset の変化と、HTR完成時の FR・ぺんすけ法のケースを求める。
@@ -3496,6 +3496,256 @@ function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx) {
 //  ・HTR は「最初の qt」〜「最後の qt」。その前と後の half turn の数を比べ、多いほうを LS→finish にする。
 //      後ろが多い(同数含む): HTR = 先頭〜最後の qt (normal)、LS→finish = その後 (normal)
 //      前が多い           : HTR = 最初の qt〜最後 を inverse で、LS→finish = 最初の qt より前 (normal)
+// ===== HTR breaking =====
+//  HTR の盤面から、18種類の手(quarter turn も)で、いまの HTR 後の手順より短く解けるかを調べる。
+//  そろった状態から4手以内の盤面の表と、HTR の盤面から4手以内を突き合わせる(合計8手まで)。
+let HTR_BREAKING = false;
+let BRK = null;
+function brkHash(C) {
+    let h1 = 0x811c9dc5|0, h2 = 0x9747b28c|0;
+    for (let i=0; i<54; i++) {
+        const v = C[i];
+        h1 = Math.imul(h1^v, 16777619);
+        h2 = Math.imul(h2^(v+7*i), 0x5bd1e995);
+        h2 ^= h2>>>13;
+    }
+    return (h1>>>0)*2097152 + ((h2>>>0)&2097151);
+}
+function brkInit() {
+    if (BRK) return BRK;
+    const MOVES = [];
+    for (const f of "UDFBRL") for (const k of ["", "2", "'"]) MOVES.push(f+k);
+    const TT = MOVES.map(m => Int8Array.from(Cube.moveTable[m]));
+    const FACE = MOVES.map(m => "UDFBRL".indexOf(m[0]));
+    const INV = MOVES.map(m => MOVES.indexOf(m[0]+(m.length==1 ? "'" : m[1]=="'" ? "" : "2")));
+    const COLOR = {U: 0, D: 1, F: 2, B: 3, R: 4, L: 5};
+    // 同じ面を続けない、向かい合う面は U→D, F→B, R→L の順だけ
+    const OK = [];
+    for (let p=-1; p<18; p++) {
+        OK.push(MOVES.map((_, mi) => {
+            if (p<0) return true;
+            const a = FACE[p], b = FACE[mi];
+            return !(a==b || ((a>>1)==(b>>1) && b<a));
+        }));
+    }
+    const solved = Int8Array.from(new Cube().C.map(x => COLOR[x]));
+    // そろった状態から4手以内の盤面(最短の手順)
+    const states = [solved], seqs = [[]], lasts = [-1];
+    const table = new Map([[brkHash(solved), 0]]);
+    let from = 0;
+    for (let d=1; d<=4; d++) {
+        const to = states.length;
+        for (let k=from; k<to; k++) {
+            const C = states[k], ok = OK[lasts[k]+1];
+            for (let mi=0; mi<18; mi++) {
+                if (!ok[mi]) continue;
+                const t = TT[mi], o = new Int8Array(54);
+                for (let i=0; i<54; i++) o[i] = C[t[i]];
+                const h = brkHash(o);
+                if (table.has(h)) continue;
+                table.set(h, states.length);
+                states.push(o);
+                seqs.push([...seqs[k], mi]);
+                lasts.push(mi);
+            }
+        }
+        from = to;
+    }
+    BRK = {MOVES, TT, FACE, INV, COLOR, OK, states, seqs, table};
+    return BRK;
+}
+// HTR の盤面 C(Cube の色)を、maxLen 手以内で解く最短の手順(なければ null)
+function brkSolve(Cc, maxLen) {
+    const B = brkInit();
+    const bufs = [];
+    for (let d=0; d<=4; d++) bufs.push(new Int8Array(54));
+    for (let i=0; i<54; i++) bufs[0][i] = B.COLOR[Cc[i]];
+    const dfsMax = Math.max(0, maxLen-4);
+    let best = null, bestLen = maxLen+1;
+    const path = [];
+    const dfs = (depth, last) => {
+        const C = bufs[depth];
+        const idx = B.table.get(brkHash(C));
+        if (idx!==undefined) {
+            const seq = B.seqs[idx];
+            if (depth+seq.length<bestLen) {
+                const S = B.states[idx];
+                let same = true;
+                for (let i=0; i<54; i++) if (S[i]!=C[i]) { same = false; break; }
+                if (same) {
+                    // C = そろった状態に seq を当てたもの → seq の逆でそろう
+                    bestLen = depth+seq.length;
+                    best = [...path, ...seq.slice().reverse().map(mi => B.INV[mi])];
+                }
+            }
+        }
+        if (depth>=dfsMax || depth+1>=bestLen) return;
+        const ok = B.OK[last+1], O = bufs[depth+1];
+        for (let mi=0; mi<18; mi++) {
+            if (!ok[mi]) continue;
+            const t = B.TT[mi];
+            for (let i=0; i<54; i++) O[i] = C[t[i]];
+            path.push(mi);
+            dfs(depth+1, mi);
+            path.pop();
+        }
+    };
+    dfs(0, -1);
+    return best ? best.map(mi => B.MOVES[mi]) : null;
+}
+// HTR breaking のルート探し:
+//  DR から DR の手で HTR を作り(HTR に初めて入ったところで止める)、その HTR を18種類の手で解く。
+//  合計がいまの解より短くなるものを探す。HTR の後の手は quarter turn で HTR を崩すものになる。
+let HTRB = null;
+function htrbInit() {
+    if (HTRB) return HTRB;
+    const NM = FIN_MOVES.length;
+    const half = FIN_MOVES.map((m, i) => i).filter(i => FIN_MOVES[i].length==2 && FIN_MOVES[i][1]=="2");
+    const key = (c, e1, e2) => (c*40320+e1)*24+e2;
+    // half turn だけで揃う状態(HTR)
+    const set = new Set([key(0, 0, 0)]);
+    const cs = new Uint8Array(40320), e1s = new Uint8Array(40320), e2s = new Uint8Array(24);
+    let q = [[0, 0, 0]];
+    cs[0] = e1s[0] = e2s[0] = 1;
+    while (q.length) {
+        const nq = [];
+        for (const [c, e1, e2] of q) {
+            for (const mi of half) {
+                const c2 = FIN_CT[mi][c], a2 = FIN_E1T[mi][e1], b2 = FIN_E2T[mi][e2];
+                const k = key(c2, a2, b2);
+                if (set.has(k)) continue;
+                set.add(k);
+                cs[c2] = e1s[a2] = e2s[b2] = 1;
+                nq.push([c2, a2, b2]);
+            }
+        }
+        q = nq;
+    }
+    // コーナー / U・D 層の辺 / E 層の辺 それぞれの、HTR までの最短(下限に使う)
+    const dist = (n, T, seed) => {
+        const d = new Int8Array(n).fill(-1);
+        let fr = [];
+        for (let i=0; i<n; i++) if (seed[i]) { d[i] = 0; fr.push(i); }
+        for (let k=1; fr.length; k++) {
+            const nf = [];
+            for (const x of fr) for (let mi=0; mi<NM; mi++) {
+                const y = T[mi][x];
+                if (d[y]<0) { d[y] = k; nf.push(y); }
+            }
+            fr = nf;
+        }
+        return d;
+    };
+    // (コーナー, E 層), (U・D 層の辺, E 層) の組での HTR までの最短(より強い下限)
+    const dist2 = (T) => {
+        const d = new Int8Array(40320*24).fill(-1);
+        let fr = [];
+        for (const k of set) {
+            const x = Math.floor(k/24/40320), e1 = Math.floor(k/24)%40320, e2 = k%24;
+            const i = (T==FIN_CT ? x : e1)*24+e2;
+            if (d[i]<0) { d[i] = 0; fr.push(i); }
+        }
+        for (let k=1; fr.length; k++) {
+            const nf = [];
+            for (const i of fr) {
+                const x = (i/24)|0, e2 = i%24;
+                for (let mi=0; mi<NM; mi++) {
+                    const j = T[mi][x]*24+FIN_E2T[mi][e2];
+                    if (d[j]<0) { d[j] = k; nf.push(j); }
+                }
+            }
+            fr = nf;
+        }
+        return d;
+    };
+    HTRB = {set, key, cs, e1s, e2s, cd: dist(40320, FIN_CT, cs), ad: dist(40320, FIN_E1T, e1s), bd: dist(24, FIN_E2T, e2s), cbd: dist2(FIN_CT), abd: dist2(FIN_E1T)};
+    return HTRB;
+}
+const BRK_CACHE = new Map();
+function htrBreaking(scramble, dr, finishNormal, cur) {
+    const H = htrbInit();
+    const rzp = dr.rzp, eo = rzp.eo;
+    const N = [...eo.normal, ...rzp.normal, ...dr.normal];
+    const I = [...eo.inverse, ...rzp.inverse, ...dr.inverse];
+    const fx = m => fixAxisMove(dr.axis, m);
+    const UNFIX = {
+        "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
+        "F/B": {"F": "D", "B": "U", "R": "R", "L": "L", "U": "F", "D": "B"},
+        "R/L": {"F": "F", "B": "B", "R": "D", "L": "U", "U": "R", "D": "L"},
+    }[dr.axis];
+    const ufx = m => UNFIX[m[0]]+m.slice(1);
+    // DR の盤面(U/D 軸に向けたもの): I の逆 → scramble → N
+    const cube = new Cube();
+    for (const m of reverse(I)) cube.move(fx(m));
+    for (const m of scramble) cube.move(fx(m));
+    for (const m of N) cube.move(fx(m));
+    const c2 = new Cube2(cube);
+    const T = finishNormal.length;            // いまの finish の手数。これより短い HTR + breaking を探す
+    const WMIN = 5;                           // HTR を崩して戻して短くなるのは5手以上(例: R L U2 L R')
+    const Lmax = T-WMIN;
+    if (Lmax<0) return null;
+    const firstBan = N.length>0 ? fx(N[N.length-1])[0] : "";
+    const NM = FIN_MOVES.length, path = [];
+    let best = null;
+    const tryHTR = p => {
+        const maxW = Math.min(7, T-p.length);     // 継ぎ目の打ち消しで短くなる分があるので、同じ手数まで調べる
+        if (maxW<WMIN) return;
+        const cc = new Cube();
+        cc.C = cube.C.slice();
+        for (const mi of p) cc.move(FIN_MOVES[mi]);
+        const B = brkInit();
+        // 同じ盤面は前の結果を使う(見つかった手順か、何手まで調べてなかったか)
+        const k = brkHash(Int8Array.from(cc.C.map(x => B.COLOR[x])));
+        const hit = BRK_CACHE.get(k);
+        let w;
+        if (hit && (hit.w ? hit.w.length<=maxW || hit.max>=maxW : hit.max>=maxW)) {
+            w = hit.w && hit.w.length<=maxW ? hit.w : null;
+        } else {
+            w = brkSolve(cc.C, maxW);
+            if (BRK_CACHE.size>50000) BRK_CACHE.clear();
+            BRK_CACHE.set(k, {w, max: maxW});
+        }
+        // HTR を崩す手(U/D 軸以外の quarter turn)を含むものだけ
+        if (!w || !w.some(m => m.length==1 || m[1]=="'" ? !"UD".includes(m[0]) : false)) return;
+        const htr = p.map(mi => ufx(FIN_MOVES[mi])), wm = w.map(ufx);
+        const sol = simplifyMoves([...N, ...htr, ...wm, ...reverse(I)]);
+        if (sol.length>=cur || (best && sol.length>=best.solution.length)) return;
+        if (!isSolvedBy(scramble, sol)) return;
+        best = {htrMoves: htr, moves: wm, solution: sol};
+    };
+    // 最短の HTR の手数 hOpt を先に求め、hOpt+1 手までの HTR だけを調べる(長い HTR は数が多く、breaking でも短くなりにくい)
+    let L = 0, found = false, onlyFind = true;
+    const f = (c, a, b, depth, prev) => {
+        if (depth>0 && H.cs[c] && H.e1s[a] && H.e2s[b] && H.set.has(H.key(c, a, b))) {
+            if (onlyFind) found = true;
+            else tryHTR(path.slice());
+            return;
+        }
+        if (depth>=L || (onlyFind && found)) return;
+        const h = Math.max(H.cbd[c*24+b], H.abd[a*24+b]);
+        if (h<0 || depth+h>L) return;
+        const base = prev*NM;
+        for (let mi=0; mi<NM; mi++) {
+            if (!FIN_ALLOW[base+mi]) continue;
+            if (depth==0 && FIN_MOVES[mi][0]==firstBan) continue;
+            path.push(mi);
+            f(FIN_CT[mi][c], FIN_E1T[mi][a], FIN_E2T[mi][b], depth+1, mi);
+            path.pop();
+        }
+    };
+    // DR の時点ですでに HTR なら、そのまま breaking だけ
+    if (H.set.has(H.key(c2.C, c2.E1, c2.E2))) {
+        tryHTR([]);
+        return best;
+    }
+    for (L=1; L<=Lmax && !found; L++) f(c2.C, c2.E1, c2.E2, 0, NM);
+    if (!found) return null;
+    L = Math.min(Lmax, L);
+    onlyFind = false;
+    f(c2.C, c2.E1, c2.E2, 0, NM);
+    return best;
+}
+
 function analyzeFinish(scramble, dr, finishNormal) {
     ensurePostDRTables();
     const axis = dr.axis;
@@ -3611,11 +3861,26 @@ function analyzeFinish(scramble, dr, finishNormal) {
     //  候補2: 最適な finish の LS 部分のスライスの組をインサートとして書き直したもの
     //  解の短い方(同じならインサートの少ない方、さらに同じなら候補1)を使う。
     let lsx = null;
+    let htrOut = {moves: htrMoves, slice: htrSlice, idx: htrIdx};
+    let stepsOut = htrSteps;
     try {
+        const ok = x => x && x.insert && x.solution;
+        // DR〜HTR にスライスの組(U D' など)があるときは、HTR の段から外し、最後のスケルトンにまとめてインサートする
+        const htrHasPair = htrSlice.some(x => x);
+        const b2 = htrHasPair ? lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, true) : null;
+        if (ok(b2)) {
+            lsx = b2;
+            const hm = mode=="normal" ? b2.htrSk : reverse(b2.htrSk);
+            htrOut = {moves: hm, slice: hm.map(() => false), idx: htrIdx};
+            // HTR の段の手は書き直されている(スライスの組を外し、回転の分だけ名前が変わる)ので、途中の記録の手の名前も合わせる
+            const qts = hm.filter(m => m[1]!="2");
+            const kept = htrSteps.filter(x => !x.slice);
+            stepsOut = kept.length-1==qts.length ? kept.map((x, i) => i==0 ? x : {...x, move: qts[i-1]}) : kept;
+            throw "done";
+        }
         const a = lsAndInsertion(scramble, dr, mode, htrMoves, cHTR, eHTR);
         const lsIdxOrdered = lsIdx;
         const b = lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdxOrdered);
-        const ok = x => x && x.insert && x.solution;
         if (ok(a) && ok(b)) {
             const ka = [a.solution.length, a.insert.length], kb = [b.solution.length, b.insert.length];
             lsx = (kb[0]<ka[0] || (kb[0]==ka[0] && kb[1]<ka[1])) ? b : a;
@@ -3623,15 +3888,28 @@ function analyzeFinish(scramble, dr, finishNormal) {
             lsx = ok(a) ? a : (ok(b) ? b : a);
         }
     } catch (err) {
-        lsx = null;
+        if (err!=="done") lsx = null;
+    }
+
+    // HTR breaking: HTR の後を、half turn だけでなく quarter turn も使って(例: R L U2 L R')短く解く
+    let breaking = null;
+    if (HTR_BREAKING) {
+        try {
+            const cur = lsx && lsx.solution ? lsx.solution.length
+                : simplifyMoves([...eo.normal, ...rzp.normal, ...dr.normal, ...finishNormal, ...reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])]).length;
+            breaking = htrBreaking(scramble, dr, finishNormal, cur);
+        } catch (err) {
+            breaking = null;
+        }
     }
 
     return {
         lsx,
         mode,
-        htr: {moves: htrMoves, slice: htrSlice, idx: htrIdx},
+        breaking,
+        htr: htrOut,
         ls: {moves: lsIdx.map(i => finishNormal[i]), slice: lsIdx.map(i => slicePair[i]), idx: lsIdx},
-        htrSteps,
+        htrSteps: stepsOut,
         fr: best ? best.fr : null,
         pensuke: {a: fam[0], b: fam[1], slices},
     };
@@ -3643,16 +3921,21 @@ function routeMoveTotals(finish, dr) {
     const pre = dr.moves+rzp.moves+eo.moves;
     const st = finish.stages;
     const x = st && st.lsx;
-    const fin = x && x.insert && x.solution ? x.solution.length
+    const fin = st && st.breaking ? st.breaking.solution.length
+        : x && x.insert && x.solution ? x.solution.length
         : simplifyMoves([...eo.normal, ...rzp.normal, ...dr.normal, ...finish.normal, ...reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])]).length;
     if (!st) return {htr: null, ls: null, fin};
+    if (st.breaking) {
+        // HTR breaking: HTR まで(DR の手)→ そこから解く。LS の段はないので解全体と同じにする
+        return {htr: pre+st.breaking.htrMoves.length, ls: fin, fin};
+    }
     const n = finish.normal.length;
     let diff = 0;
     if (st.cancelFirst && st.htr.idx.includes(0)) diff--;
     if (st.cancelLast && st.htr.idx.includes(n-1)) diff--;
     const htr = pre+st.htr.moves.length+diff;
     let ls = fin;
-    if (x && x.insert) {
+    if (x && x.insert && !(st && st.breaking)) {
         const cuts = [...x.insert.map(i => i.pos), x.skeleton.length];
         let prev = 0;
         ls = 0;
@@ -5179,14 +5462,20 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
     const kthOf = g => g.list.length>=cap ? g.list[g.list.length-1].num : Infinity;
     // finish を付けて上位の一覧に入れる(入らなければ false)
     const offer = (g, r, dr, finish) => {
-        finish.stages = analyzeFinish(scramble, dr, finish.normal);
+        const brk = HTR_BREAKING;
+        HTR_BREAKING = false;
+        try {
+            finish.stages = analyzeFinish(scramble, dr, finish.normal);
+        } finally {
+            HTR_BREAKING = brk;
+        }
         const fn = finish.normal;
         finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
         finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
         if (!passMoveFilter(finish, dr, opt.moveFilter)) return false;
         const num = routeMoveTotals(finish, dr).fin;
         if (num>=kthOf(g)) return false;
-        const x = finish.stages.lsx;
+        const x = finish.stages.breaking || finish.stages.lsx;
         const sol = x && x.solution ? x.solution.join(" ") : "";
         if (sol && seenSol.has(sol)) return false;     // 同じ解は1つだけ
         if (sol) seenSol.add(sol);
@@ -5325,6 +5614,22 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             }
         }
     }
+    // HTR breaking は上位に残ったものだけ調べる(探索の時間の上限の中で数を減らさないように)
+    if (HTR_BREAKING) {
+        for (const g of groups.values()) {
+            for (const it of g.list) {
+                if (!it.finish || !it.finish.stages) continue;
+                const st = it.finish.stages;
+                try {
+                    st.breaking = htrBreaking(scramble, it.dr, it.finish.normal, routeMoveTotals(it.finish, it.dr).fin);
+                } catch (err) {
+                    st.breaking = null;
+                }
+                if (st.breaking) it.num = routeMoveTotals(it.finish, it.dr).fin;
+            }
+            g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
+        }
+    }
     const top = {};
     for (const [k, g] of groups) top[k] = g.list;
 
@@ -5355,6 +5660,7 @@ onmessage = e => {
         probSetting = data.ProbSetting;
     }
     onlyXDR = !!data.OnlyXDR;
+    HTR_BREAKING = !!data.HTRBreaking;
 
     const eos = searchEO(data.scramble, data.EOMaxDepth, data.EONiss, data.EOMaxNumber);
     let rzps = [];

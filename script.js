@@ -60,6 +60,7 @@ const elShowBestPerEO = document.getElementById("show_best_per_eo");
 const elShowBestPerEORZP = document.getElementById("show_best_per_eo_rzp");
 const elFinishMaxDepth = document.getElementById("finish_max_depth");
 const elMaxHTR = document.getElementById("max_htr");
+const elHTRBreaking = document.getElementById("htr_breaking");
 const elMaxLS = document.getElementById("max_ls");
 const elMaxFin = document.getElementById("max_fin");
 // 手数の上限の選択肢(0 = 制限なし)
@@ -367,6 +368,7 @@ elDRMaxNumber.value = ""+config.dr_max_number;
 
 elDRNiss.value = config.dr_niss;
 elRestrictTriggerForm.checked = config.restrict_trigger_form;
+elHTRBreaking.checked = !!config.htr_breaking;
 elShowShortestDROnly.checked = config.show_shortest_dr_only;
 elProbFilterUse.checked = config.prob_filter_use;
 elProbFilterMode.value = config.prob_filter_mode;
@@ -547,8 +549,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261216c");
-    workerX = new Worker("worker.js?v=20261216c");
+    worker = new Worker("worker.js?v=20261216e");
+    workerX = new Worker("worker.js?v=20261216e");
     workerBusy = false;
 }
 
@@ -595,6 +597,7 @@ function search() {
         dr_max_number: drMaxNumber,
         dr_niss: drNiss,
         restrict_trigger_form: restrictTriggerForm,
+        htr_breaking: elHTRBreaking.checked,
         show_shortest_dr_only: showShortestDROnly,
         prob_filter_use: probFilterUse,
         prob_filter_mode: probFilterMode,
@@ -1150,10 +1153,44 @@ function search() {
                         <div class="skeleton"><span class="sk-label">Solution (${sol.length})</span>${sol.join(" ")}</div>`});
             return h;
         }
+        // HTR breaking: DR の手で HTR → quarter turn も使って解く
+        function breakingCounts(st, dr) {
+            const b = st.breaking;
+            const pre = dr.moves+dr.rzp.moves+dr.rzp.eo.moves;
+            const htrTotal = pre+b.htrMoves.length;
+            return {htrTotal, n: b.moves.length, diff: b.solution.length-htrTotal-b.moves.length, total: b.solution.length};
+        }
+        function breakingStagesHtml(finish, dr) {
+            const st = finish.stages, b = st.breaking;
+            const k = breakingCounts(st, dr);
+            const halfOnly = st.lsx && st.lsx.solution ? st.lsx.solution.length : null;
+            let h = "";
+            if (b.htrMoves.length>0) {
+                h += nodeHtml({moves: b.htrMoves.join(" "), kind: "HTR", count: countText(b.htrMoves.length, 0, k.htrTotal)});
+            }
+            h += nodeHtml({moves: b.moves.join(" "), kind: "HTR breaking", count: countText(k.n, k.diff, k.total),
+                tags: [`<span class="tag is-danger is-light" title="quarter turn で HTR を崩して解く">HTR breaking</span>`],
+                metas: halfOnly!==null ? [[`half turn だけ: ${halfOnly}手 → ${k.total}手`]] : [],
+                extra: `<div class="skeleton"><span class="sk-label">Solution (${k.total})</span>${b.solution.join(" ")}</div>`});
+            return `<div class="stage-group">${h}</div>`;
+        }
+        function breakingStagesText(finish, dr) {
+            const st = finish.stages, b = st.breaking;
+            const k = breakingCounts(st, dr);
+            const halfOnly = st.lsx && st.lsx.solution ? st.lsx.solution.length : null;
+            const lines = [];
+            if (b.htrMoves.length>0) lines.push(`${b.htrMoves.join(" ")} // HTR (${countText(b.htrMoves.length, 0, k.htrTotal)})`);
+            lines.push(`${b.moves.join(" ")} // HTR breaking${halfOnly!==null ? ` [half turn only: ${halfOnly}]` : ""} (${countText(k.n, k.diff, k.total)})`);
+            lines.push(`Solution: ${b.solution.join(" ")} (${k.total})`);
+            return lines.join("\n");
+        }
         function finishStagesHtml(finish, dr, finalTotal = null) {
             const st = finish.stages;
             if (!st) {
                 return finishNodeHtml(finish, dr, finish.moves+dr.moves+dr.rzp.moves+dr.rzp.eo.moves);
+            }
+            if (st.breaking) {
+                return breakingStagesHtml(finish, dr);
             }
             const qt = qtInfo(dr, finish);
             const qtTag = qt.isOptimal
@@ -1191,6 +1228,9 @@ function search() {
             const n0 = finish.normal.length;
             if (!st) {
                 return `${finish.normal.join(" ")} // finish${qtMark} (${n0}${finish.moves-n0!=0?finish.moves-n0:""}/${finish.moves+dr.moves+dr.rzp.moves+dr.rzp.eo.moves})`;
+            }
+            if (st.breaking) {
+                return breakingStagesText(finish, dr);
             }
             const segs = finishSegments(finish, dr, finalTotal);
             if (st.lsx && st.lsx.insert) {
@@ -1745,6 +1785,7 @@ function search() {
         } : null,
         finishMaxDepth: finishMaxDepth,
         MoveFilter: {htr: +elMaxHTR.value, ls: +elMaxLS.value, fin: +elMaxFin.value},
+        HTRBreaking: elHTRBreaking.checked,
         XDR: xdrSettings,
     };
     // EDH のワーカーには non-EDH を探させない。non-EDH は別のワーカーで同時に。
@@ -1774,6 +1815,7 @@ for (let e of [
     ...Object.values(elDRCase),
     elFinishMaxDepth,
     elMaxHTR, elMaxLS, elMaxFin,
+    elHTRBreaking,
     elInput,
 ]) {
     e.addEventListener("input", search);
@@ -1819,6 +1861,7 @@ elReset.addEventListener("click", () => {
     elDRMaxNumber.value = "256";
     elDRNiss.value = "before";
     elRestrictTriggerForm.checked = true;
+    elHTRBreaking.checked = false;
     elShowShortestDROnly.checked = false;
     elProbFilterUse.checked = false;
     elProbFilterMode.value = "7_pair";
@@ -2601,6 +2644,10 @@ function simplifyMovesJS(moves) {
 
 // 表示する解: HTR → LS → スライスインサートの解が見つかればそれ、なければ DR moves で最短の finish
 function routeSolutionOf(finish, fallbackMoves) {
+    const b = finish && finish.stages && finish.stages.breaking;
+    if (b && b.solution) {
+        return {moves: b.solution.join(" "), num: b.solution.length};
+    }
     const x = finish && finish.stages && finish.stages.lsx;
     if (x && x.insert && x.solution) {
         return {moves: x.solution.join(" "), num: x.solution.length};

@@ -425,6 +425,16 @@
             </div>
           </details>
 
+          <details class="group group-htr">
+            <summary>HTR <small>HTR breaking</small></summary>
+            <div class="group-body">
+              <label class="check">
+                <input type="checkbox" id="htr_breaking">
+                <span><b>HTR breakingを使う</b><small>HTR の後、half turn だけでなく quarter turn も使って(例: R L U2 L R')短く解けるルートも探します。EDH / non-EDH 両方に効きます。探索は少し遅くなります。</small></span>
+              </label>
+            </div>
+          </details>
+
           <details class="group group-xdr">
             <summary>Non-EDH DR <small>DR-fe / wrong-axis / pseudo</small></summary>
             <div class="group-body">
@@ -783,6 +793,7 @@
           .node-cdr .kind, .node-drfe .kind { background: #e2f1e6; color: #2f6f3e; text-transform: none; }
           .node-dr .kind { background: #dff3ef; color: #0b6c62; }
           .node-htr .kind { background: #fdeedd; color: #9a4a06; }
+          .node-htrbreaking .kind { background: #fde2e2; color: #9b1c1c; }
           .node-ls .kind, .node-lsfinish .kind { background: #e0f0fb; color: #0b5c8c; }
           .slice-ins { background: #f1ecfb; border-bottom: 2px dotted #8b6cc9; border-radius: 3px; padding: 0 3px; white-space: nowrap; }
           .results .tag.slice-tag { background: #f1ecfb; color: #5b34a0; }
@@ -1170,6 +1181,6 @@
     <ul id="history_list" class="hist-list"></ul>
   </div>
 </div>
-<script src="script.js?v=20261216c"></script>
+<script src="script.js?v=20261216e"></script>
   </body>
 </html>
