@@ -850,6 +850,51 @@
           .preset-row { display: flex; gap: 6px; align-items: center; }
           .preset-row .select { flex: 1; min-width: 0; }
           .preset-row input { flex: 1; min-width: 0; }
+          /* ===== 3D 再生ツール ===== */
+          .node-main { cursor: pointer; border-radius: 6px; }
+          .node-main:hover .mv { text-decoration: underline dotted #8a94a6; text-underline-offset: 3px; }
+          #player_modal { position: fixed; inset: 0; z-index: 70; background: rgba(20, 24, 33, .5); display: flex; align-items: flex-start; justify-content: center; padding: 4vh 10px; }
+          #player_modal[hidden] { display: none; }
+          .pl-panel { background: #fff; border-radius: 12px; width: min(560px, 100%); max-height: 92vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.3); overflow: hidden; }
+          .pl-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
+          .pl-head h2 { margin: 0; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+          .pl-body { overflow-y: auto; padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 10px; }
+          .pl-rows { display: flex; flex-wrap: wrap; gap: 6px; }
+          .pl-row { border: 1px solid var(--line); background: #f7f8fb; border-radius: 999px; padding: 3px 10px; font-size: 12px; cursor: pointer; color: inherit; font: inherit; font-size: 12px; }
+          .pl-row.is-inv { border-style: dashed; }
+          .pl-row.is-cur { background: #2f6fde; border-color: #2f6fde; color: #fff; }
+          .pl-row:disabled { opacity: .45; cursor: default; }
+          .pl-info { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+          .pl-side { font-weight: 700; padding: 1px 8px; border-radius: 999px; background: #e8f0fe; color: #1f4fae; }
+          .pl-side.is-inv { background: #fdeedd; color: #9a4a06; }
+          .pl-moves { font-size: 15px; font-weight: 600; line-height: 1.9; overflow-wrap: anywhere; min-height: 1.9em; }
+          .pl-moves span { padding: 1px 3px; border-radius: 4px; }
+          .pl-moves span.done { color: #9aa3b2; }
+          .pl-moves span.now { background: #ffe08a; color: #222; }
+          .pl-scene { position: relative; width: 100%; height: min(86vw, 380px); touch-action: none; user-select: none; -webkit-user-select: none; cursor: grab; overflow: hidden; background: #fff; border-radius: 10px 10px 0 0; border: 1px solid var(--line); border-bottom: 0; }
+          .pl-hint { position: absolute; box-sizing: border-box; backface-visibility: hidden; -webkit-backface-visibility: hidden; pointer-events: none; }
+          .pl-hint i { position: absolute; inset: 7%; border-radius: 12%; display: block; opacity: .85; box-shadow: inset 0 0 0 1px rgba(0,0,0,.18); }
+          .pl-scene.dragging { cursor: grabbing; }
+          .pl-cube { position: absolute; left: 50%; top: 47%; width: 0; height: 0; transform-style: preserve-3d; }
+          .pl-cubie { position: absolute; left: 0; top: 0; width: 0; height: 0; transform-style: preserve-3d; }
+          .pl-face { position: absolute; background: #151515; box-sizing: border-box; backface-visibility: hidden; -webkit-backface-visibility: hidden; }
+          .pl-face i { position: absolute; inset: 7%; border-radius: 12%; display: block; }
+          .pl-label { position: absolute; display: flex; align-items: center; justify-content: center; font-weight: 800; color: rgba(20, 20, 20, .55); text-shadow: 0 0 6px rgba(255,255,255,.9); opacity: 0; transition: opacity .25s; pointer-events: none; backface-visibility: hidden; -webkit-backface-visibility: hidden; font-family: system-ui, sans-serif; }
+          .pl-scene.dragging .pl-label { opacity: 1; }
+          .pl-comment { background: #f7f8fb; border: 1px solid #edf0f4; border-radius: 8px; padding: 6px 10px; font-size: 12.5px; display: flex; flex-direction: column; gap: 3px; }
+          .pl-comment[hidden] { display: none; }
+          .pl-cm-head { font-weight: 700; color: #4a5568; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+          .pl-comment .skeleton { margin: 2px 0 0; }
+          .pl-player { display: flex; flex-direction: column; }
+          .pl-scrub { width: 100%; margin: 0; display: block; accent-color: #4a7bd8; background: #f3f4f6; border-left: 1px solid var(--line); border-right: 1px solid var(--line); padding: 6px 10px 2px; box-sizing: border-box; height: 22px; }
+          .pl-ctrl { display: grid; grid-template-columns: repeat(5, 1fr); background: #f3f4f6; border: 1px solid var(--line); border-top: 0; border-radius: 0 0 10px 10px; overflow: hidden; }
+          .pl-ctrl button { background: none; border: 0; height: 46px; display: flex; align-items: center; justify-content: center; cursor: pointer; color: #333; }
+          .pl-ctrl button:hover { background: #e6e8ec; }
+          .pl-ctrl button:active { background: #d9dce2; }
+          .pl-ctrl button:disabled { color: #b8bcc4; cursor: default; background: none; }
+          .pl-ctrl svg { width: 24px; height: 24px; fill: currentColor; }
+          .pl-sub { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+          .pl-sub select { font-size: 12px; }
           #history_modal { position: fixed; inset: 0; z-index: 60; background: rgba(20, 24, 33, .45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; }
           #history_modal[hidden] { display: none; }
           .hist-panel { background: #fff; border-radius: 12px; width: min(680px, 100%); max-height: 84vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
@@ -1181,6 +1226,35 @@
     <ul id="history_list" class="hist-list"></ul>
   </div>
 </div>
-<script src="script.js?v=20261216e"></script>
+<div id="player_modal" hidden role="dialog" aria-modal="true" aria-labelledby="player_title">
+  <div class="pl-panel">
+    <div class="pl-head">
+      <h2 id="player_title">再生</h2>
+      <button type="button" id="player_close" class="button is-small">閉じる</button>
+    </div>
+    <div class="pl-body">
+      <div id="player_rows" class="pl-rows"></div>
+      <div class="pl-info"><span id="player_side" class="pl-side">normal</span><span id="player_count"></span></div>
+      <div id="player_moves" class="pl-moves"></div>
+      <div id="player_comment" class="pl-comment" hidden></div>
+      <div class="pl-player">
+        <div id="player_scene" class="pl-scene" title="ドラッグで向きを変える"><div id="player_cube" class="pl-cube"></div></div>
+        <input type="range" id="player_scrub" class="pl-scrub" min="0" max="0" value="0" step="1" aria-label="位置">
+        <div class="pl-ctrl">
+          <button type="button" id="player_first" title="最初へ" aria-label="最初へ"><svg viewBox="0 0 24 24"><path d="M5 5h2.4v14H5zM19.5 5v14L8.5 12z"/></svg></button>
+          <button type="button" id="player_prev" title="1手戻る" aria-label="1手戻る"><svg viewBox="0 0 24 24"><path d="M12 5.5v13L3 12zM21.5 5.5v13l-9-6.5z"/></svg></button>
+          <button type="button" id="player_play" title="再生 / 一時停止" aria-label="再生"><svg viewBox="0 0 24 24"><path d="M7 4.5v15L19.5 12z"/></svg></button>
+          <button type="button" id="player_next" title="1手進む" aria-label="1手進む"><svg viewBox="0 0 24 24"><path d="M2.5 5.5v13l9-6.5zM12 5.5v13l9-6.5z"/></svg></button>
+          <button type="button" id="player_last" title="最後へ" aria-label="最後へ"><svg viewBox="0 0 24 24"><path d="M4.5 5v14l11-7zM16.6 5H19v14h-2.4z"/></svg></button>
+        </div>
+      </div>
+      <div class="pl-sub">
+        <label>速さ <select id="player_speed"><option value="0.6">ゆっくり</option><option value="1" selected>ふつう</option><option value="1.8">速い</option></select></label>
+        <button type="button" id="player_view_reset" class="button is-small is-light">向きをリセット</button>
+      </div>
+    </div>
+  </div>
+</div>
+<script src="script.js?v=20261219c"></script>
   </body>
 </html>

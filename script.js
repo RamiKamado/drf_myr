@@ -549,8 +549,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261216e");
-    workerX = new Worker("worker.js?v=20261216e");
+    worker = new Worker("worker.js?v=20261219c");
+    workerX = new Worker("worker.js?v=20261219c");
     workerBusy = false;
 }
 
@@ -1755,6 +1755,7 @@ function search() {
     worker.onmessage = onWorkerMessage;
     workerX.onmessage = onWorkerMessage;
 
+    PLAYER_SCRAMBLE = scramble.slice();
     const message = {
         scramble: scramble,
         EOMaxDepth: eoMaxDepth,
@@ -2896,4 +2897,473 @@ elScrSticky.addEventListener("keydown", e => { if (e.key=="Enter" || e.key==" ")
     set();
     if ("ResizeObserver" in window) new ResizeObserver(set).observe(tabs);
     window.addEventListener("resize", set);
+})();
+
+
+// ===== 3D 再生ツール =====
+//  ルートの行(.node)をタップすると、その行までの手順を当てた状態から、その行の手をアニメーションで再生する。
+//  inverse の行は逆スクランブル側(normal の手の逆 → スクランブルの逆 → それまでの inverse の手)で再生する。
+var PLAYER_SCRAMBLE = [];
+const Player = (() => {
+    const el = id => document.getElementById(id);
+    const modal = el("player_modal"), scene = el("player_scene"), cubeEl = el("player_cube");
+    const elComment = el("player_comment");
+    const elRows = el("player_rows"), elMoves = el("player_moves"), elSide = el("player_side"), elCount = el("player_count");
+    const elPlay = el("player_play"), elTitle = el("player_title"), elSpeed = el("player_speed"), elScrub = el("player_scrub");
+    if (!modal) return null;
+
+    // ---- 手の定義(論理座標: X=R, Y=U, Z=F の右手系) ----
+    const AX = {R: [1, 0, 0], L: [-1, 0, 0], U: [0, 1, 0], D: [0, -1, 0], F: [0, 0, 1], B: [0, 0, -1]};
+    const BASE = {
+        R: ["R", [1]], L: ["L", [-1]], U: ["U", [1]], D: ["D", [-1]], F: ["F", [1]], B: ["B", [-1]],
+        M: ["L", [0]], E: ["D", [0]], S: ["F", [0]],
+        x: ["R", [-1, 0, 1]], y: ["U", [-1, 0, 1]], z: ["F", [-1, 0, 1]],
+        r: ["R", [0, 1]], l: ["L", [-1, 0]], u: ["U", [0, 1]], d: ["D", [-1, 0]], f: ["F", [0, 1]], b: ["B", [-1, 0]],
+    };
+    const parseMove = tok => {
+        const m = tok.match(/^([URFDLBMESxyz]w?|[urfdlb])(2'?|'|)$/);
+        if (!m) return null;
+        let f = m[1];
+        if (f.length==2) f = f[0].toLowerCase();
+        const [face, layers] = BASE[f];
+        const k = m[2]=="'" ? -1 : m[2].startsWith("2") ? 2 : 1;
+        const a = AX[face];
+        return {tok, axis: a, idx: a.findIndex(v => v!=0), layers, k};
+    };
+    const tokens = text => {
+        const out = [];
+        // 括弧の中は inverse
+        const re = /\(([^)]*)\)|([^()]+)/g;
+        let mm;
+        while ((mm = re.exec(text))) {
+            const inv = mm[1]!==undefined;
+            for (const t of (inv ? mm[1] : mm[2]).split(/\s+/)) {
+                const p = parseMove(t.replace(/[*%#&@!]/g, ""));
+                if (p) out.push({...p, inv});
+            }
+        }
+        return out;
+    };
+    const invMove = m => {
+        const base = m.tok.replace(/(2'?|')$/, "");
+        return {...m, k: m.k==2 ? 2 : -m.k, tok: base+(m.k==2 ? "2" : m.k==1 ? "'" : "")};
+    };
+
+    // ---- 回転行列 ----
+    const rotM = (a, deg) => {
+        const t = deg*Math.PI/180, c = Math.cos(t), s = Math.sin(t), C = 1-c;
+        const [x, y, z] = a;
+        return [
+            [c+x*x*C, x*y*C-z*s, x*z*C+y*s],
+            [y*x*C+z*s, c+y*y*C, y*z*C-x*s],
+            [z*x*C-y*s, z*y*C+x*s, c+z*z*C],
+        ];
+    };
+    const mul = (A, B) => A.map((r, i) => [0, 1, 2].map(j => r[0]*B[0][j]+r[1]*B[1][j]+r[2]*B[2][j]));
+    const mulV = (A, v) => A.map(r => r[0]*v[0]+r[1]*v[1]+r[2]*v[2]);
+    const roundM = A => A.map(r => r.map(v => Math.round(v)));
+    const I3 = [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+
+    // ---- キューブの状態(26個のキューブ) ----
+    const COLORS = {R: "#d62d20", L: "#ff8a1f", U: "#ffffff", D: "#ffd500", F: "#009b48", B: "#0046ad"};
+    const NORMALS = [["R", [1, 0, 0]], ["L", [-1, 0, 0]], ["U", [0, 1, 0]], ["D", [0, -1, 0]], ["F", [0, 0, 1]], ["B", [0, 0, -1]]];
+    let cubies = [];
+    let S = 54;
+    const build = () => {
+        cubeEl.innerHTML = "";
+        cubies = [];
+        for (let x=-1; x<=1; x++) for (let y=-1; y<=1; y++) for (let z=-1; z<=1; z++) {
+            if (!x && !y && !z) continue;
+            const d = document.createElement("div");
+            d.className = "pl-cubie";
+            const p0 = [x, y, z];
+            for (const [name, n] of NORMALS) {
+                const f = document.createElement("div");
+                f.className = "pl-face";
+                f.dataset.n = name;
+                const on = n.some((v, i) => v!=0 && v==p0[i]);
+                if (on) {
+                    const st = document.createElement("i");
+                    st.style.background = COLORS[name];
+                    f.appendChild(st);
+                    // 見えない面の手がかり: 面の外側に浮かせたステッカー(内側を向いていて、その面が裏に回った時だけ見える)
+                    const h = document.createElement("div");
+                    h.className = "pl-hint";
+                    h.dataset.n = name;
+                    const hi = document.createElement("i");
+                    hi.style.background = COLORS[name];
+                    h.appendChild(hi);
+                    d.appendChild(h);
+                }
+                d.appendChild(f);
+            }
+            cubeEl.appendChild(d);
+            cubies.push({el: d, p: p0.slice(), O: I3.map(r => r.slice())});
+        }
+        // 面の文字(ドラッグ中だけ見える)
+        for (const [name] of NORMALS) {
+            const lb = document.createElement("div");
+            lb.className = "pl-label";
+            lb.dataset.n = name;
+            lb.textContent = name;
+            cubeEl.appendChild(lb);
+        }
+        layout();
+    };
+    // 面の向き(CSS 座標: x 右, y 下, z 手前)
+    const HINT_DIST = 2.2;
+    const FACE_T = {R: "rotateY(90deg)", L: "rotateY(-90deg)", U: "rotateX(90deg)", D: "rotateX(-90deg)", F: "", B: "rotateY(180deg)"};
+    const layout = () => {
+        const w = scene.clientWidth || 300, h = scene.clientHeight || 300;
+        S = Math.max(18, Math.min(46, Math.floor(Math.min(w, h)/8.2)));
+        // 遠近は弱め(キューブの幅の約6倍の距離から見る)。平行投影だと奥が太く見え、強いと手前がゆがむ。
+        scene.style.perspective = (S*18)+"px";
+        const HD = HINT_DIST*S;
+        for (const c of cubies) {
+            for (const f of c.el.children) {
+                f.style.width = f.style.height = S+"px";
+                f.style.left = f.style.top = (-S/2)+"px";
+                f.style.transform = f.classList.contains("pl-hint")
+                    ? `${FACE_T[f.dataset.n]} translateZ(${S/2+HD}px) rotateY(180deg)`
+                    : `${FACE_T[f.dataset.n]} translateZ(${S/2}px)`;
+            }
+        }
+        for (const lb of cubeEl.querySelectorAll(".pl-label")) {
+            lb.style.width = lb.style.height = (3*S)+"px";
+            lb.style.left = lb.style.top = (-1.5*S)+"px";
+            lb.style.fontSize = (1.9*S)+"px";
+            lb.style.transform = `${FACE_T[lb.dataset.n]} translateZ(${1.5*S+2}px)`;
+        }
+        render();
+    };
+    // 論理座標 → CSS(y を反転)
+    const css = (R, t) => {
+        const m = [
+            [R[0][0], -R[0][1], R[0][2]],
+            [-R[1][0], R[1][1], -R[1][2]],
+            [R[2][0], -R[2][1], R[2][2]],
+        ];
+        const v = [t[0], -t[1], t[2]];
+        return `matrix3d(${m[0][0]},${m[1][0]},${m[2][0]},0,${m[0][1]},${m[1][1]},${m[2][1]},0,${m[0][2]},${m[1][2]},${m[2][2]},0,${v[0]},${v[1]},${v[2]},1)`;
+    };
+    const cubieT = (c, A = null) => {
+        const R = A ? mul(A, c.O) : c.O;
+        const p = A ? mulV(A, c.p) : c.p;
+        return css(R, p.map(v => v*S));
+    };
+    const render = () => { for (const c of cubies) c.el.style.transform = cubieT(c); };
+    const inLayer = (c, m) => m.layers.includes(c.p[m.idx]);
+    const applyNow = m => {
+        const A = roundM(rotM(m.axis, -90*m.k));
+        for (const c of cubies) {
+            if (!inLayer(c, m)) continue;
+            c.p = mulV(A, c.p).map(Math.round);
+            c.O = roundM(mul(A, c.O));
+        }
+    };
+
+    // ---- 視点 ----
+    const VIEW0 = {x: -30, y: -35};
+    let view = {...VIEW0};
+    const setView = () => { cubeEl.style.transform = `rotateX(${view.x}deg) rotateY(${view.y}deg)`; };
+    {
+        let drag = null;
+        scene.addEventListener("pointerdown", e => {
+            drag = {x: e.clientX, y: e.clientY, vx: view.x, vy: view.y, id: e.pointerId};
+            scene.setPointerCapture(e.pointerId);
+            scene.classList.add("dragging");
+        });
+        scene.addEventListener("pointermove", e => {
+            if (!drag || e.pointerId!=drag.id) return;
+            view.y = drag.vy+(e.clientX-drag.x)*0.5;
+            view.x = Math.max(-89, Math.min(89, drag.vx-(e.clientY-drag.y)*0.5));
+            setView();
+        });
+        const end = e => {
+            if (!drag || (e && e.pointerId!=drag.id)) return;
+            drag = null;
+            scene.classList.remove("dragging");
+        };
+        scene.addEventListener("pointerup", end);
+        scene.addEventListener("pointercancel", end);
+        scene.addEventListener("lostpointercapture", end);
+    }
+
+    // ---- 行と再生 ----
+    let rows = [], cur = 0, pos = 0, playing = false, anim = null;
+    const speed = () => +elSpeed.value || 1;
+    const rowStart = i => {
+        const r = rows[i];
+        const nor = [], inv = [];
+        if (!r.standalone) {
+            for (let j=0; j<i; j++) {
+                if (rows[j].standalone) continue;
+                (rows[j].inv ? inv : nor).push(...rows[j].moves);
+            }
+        }
+        const scr = PLAYER_SCRAMBLE.map(parseMove).filter(Boolean);
+        let seq;
+        if (r.inv) seq = [...nor.slice().reverse().map(invMove), ...scr.slice().reverse().map(invMove), ...inv];
+        else seq = [...inv.slice().reverse().map(invMove), ...scr, ...nor];
+        return seq;
+    };
+    const showRow = () => {
+        build();
+        for (const m of rowStart(cur)) applyNow(m);
+        for (let j=0; j<pos; j++) applyNow(rows[cur].moves[j]);
+        render();
+        updateUI();
+    };
+    const updateUI = () => {
+        const r = rows[cur];
+        [...elRows.children].forEach((b, i) => b.classList.toggle("is-cur", i==cur));
+        elSide.textContent = r.standalone ? "スクランブルから" : r.inv ? "inverse(逆スクランブル側)" : "normal";
+        elSide.classList.toggle("is-inv", !!r.inv);
+        elComment.innerHTML = r.comment || "";
+        elComment.hidden = !r.comment;
+        elCount.textContent = `${pos} / ${r.moves.length} 手`+(r.label=="LS" ? " · スケルトン(スライスはインサート前。そろった形は Solution で)" : "");
+        elMoves.innerHTML = r.moves.length
+            ? r.moves.map((m, j) => `<span class="${j<pos ? "done" : j==pos && playing ? "now" : ""}">${m.tok}</span>`).join(" ")
+            : `<span class="done">(手なし)</span>`;
+        elPlay.innerHTML = playing
+            ? `<svg viewBox="0 0 24 24"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>`
+            : `<svg viewBox="0 0 24 24"><path d="M7 4.5v15L19.5 12z"/></svg>`;
+        elPlay.setAttribute("aria-label", playing ? "一時停止" : "再生");
+        elScrub.max = r.moves.length;
+        elScrub.value = pos;
+        elScrub.disabled = r.moves.length==0;
+        el("player_first").disabled = pos==0 && cur==0;
+        el("player_prev").disabled = pos==0 && cur==0;
+        el("player_next").disabled = pos>=r.moves.length && cur+1>=rows.length;
+        el("player_last").disabled = pos>=r.moves.length && cur+1>=rows.length;
+    };
+    const finishAnim = () => {
+        if (!anim) return;
+        cancelAnimationFrame(anim.raf);
+        applyNow(anim.m);
+        render();
+        anim = null;
+    };
+    const animate = (m, done) => {
+        finishAnim();
+        const dur = (m.k==2 ? 420 : 300)/speed();
+        const t0 = performance.now();
+        const sel = cubies.filter(c => inLayer(c, m));
+        anim = {m, raf: 0};
+        const step = now => {
+            const t = Math.min(1, (now-t0)/dur);
+            const e = t<.5 ? 2*t*t : 1-Math.pow(-2*t+2, 2)/2;
+            const A = rotM(m.axis, -90*m.k*e);
+            for (const c of sel) c.el.style.transform = cubieT(c, A);
+            if (t<1) {
+                anim.raf = requestAnimationFrame(step);
+            } else {
+                anim = null;
+                applyNow(m);
+                render();
+                if (done) done();
+            }
+        };
+        anim.raf = requestAnimationFrame(step);
+    };
+    const forward = (cont = false) => {
+        const r = rows[cur];
+        if (pos>=r.moves.length) {
+            playing = false;
+            if (!cont && cur+1<rows.length) {
+                cur++;
+                pos = 0;
+                showRow();
+            }
+            updateUI();
+            return;
+        }
+        const m = r.moves[pos];
+        pos++;
+        updateUI();
+        animate(m, () => {
+            if (playing) {
+                if (pos<rows[cur].moves.length) setTimeout(() => { if (playing) forward(true); }, 60/speed());
+                else { playing = false; updateUI(); }
+            }
+        });
+    };
+    const backward = () => {
+        playing = false;
+        if (anim) finishAnim();
+        if (pos==0) {
+            if (cur>0) {
+                cur--;
+                pos = rows[cur].moves.length;
+                showRow();
+            }
+            return;
+        }
+        pos--;
+        updateUI();
+        animate(invMove(rows[cur].moves[pos]));
+    };
+    el("player_next").addEventListener("click", () => { playing = false; if (anim) finishAnim(); forward(); });
+    el("player_prev").addEventListener("click", backward);
+    // 最初へ: この行の最初(すでに最初なら前の行の最初)。最後へ: この行の最後(すでに最後なら次の行の最後)。
+    el("player_first").addEventListener("click", () => {
+        playing = false;
+        finishAnim();
+        if (pos==0 && cur>0) cur--;
+        pos = 0;
+        showRow();
+    });
+    el("player_last").addEventListener("click", () => {
+        playing = false;
+        finishAnim();
+        if (pos>=rows[cur].moves.length && cur+1<rows.length) cur++;
+        pos = rows[cur].moves.length;
+        showRow();
+    });
+    elScrub.addEventListener("input", () => {
+        playing = false;
+        finishAnim();
+        pos = Math.max(0, Math.min(rows[cur].moves.length, +elScrub.value));
+        showRow();
+    });
+    elPlay.addEventListener("click", () => {
+        if (playing) { playing = false; updateUI(); return; }
+        if (anim) finishAnim();
+        if (pos>=rows[cur].moves.length) { pos = 0; showRow(); }
+        playing = true;
+        forward(true);
+    });
+    el("player_view_reset").addEventListener("click", () => { view = {...VIEW0}; setView(); });
+    const close = () => { playing = false; finishAnim(); modal.hidden = true; };
+    el("player_close").addEventListener("click", close);
+    modal.addEventListener("click", e => { if (e.target==modal) close(); });
+    document.addEventListener("keydown", e => {
+        if (modal.hidden) return;
+        if (e.key=="Escape") close();
+        else if (e.key=="ArrowRight") el("player_next").click();
+        else if (e.key=="ArrowLeft") el("player_prev").click();
+        else if (e.key==" ") { e.preventDefault(); elPlay.click(); }
+    });
+    window.addEventListener("resize", () => { if (!modal.hidden) layout(); });
+
+    // ---- タップした行から、ルートの行の並びを作る ----
+    const kindOf = n => (n.querySelector(":scope > .node-main > .kind") || {textContent: ""}).textContent.trim();
+    const movesOf = n => {
+        const mv = n.querySelector(":scope > .node-main > .mv");
+        return mv && !mv.classList.contains("mv-empty") ? mv.textContent : "";
+    };
+    const noLiBetween = (n, top) => {
+        for (let e = n.parentElement; e && e!=top; e = e.parentElement) if (e.tagName=="LI") return false;
+        return true;
+    };
+    // 行のコメント(種類・手数・タグ・補足の行)
+    const commentOf = n => {
+        const kind = kindOf(n);
+        const cnt = n.querySelector(":scope > .node-main > .cnt");
+        let h = `<div class="pl-cm-head">// ${kind}${cnt ? ` (${cnt.textContent})` : ""}`;
+        for (const t of n.querySelectorAll(":scope > .node-main > .tag, :scope > .node-main > span:not(.mv):not(.kind):not(.cnt)")) h += " "+t.outerHTML;
+        h += `</div>`;
+        for (const c of n.children) {
+            if (c.classList.contains("node-main")) continue;
+            h += c.outerHTML;
+        }
+        return h;
+    };
+    const collect = tapped => {
+        const root = tapped.closest(".tab-panel, #result, main") || document.body;
+        const all = [...root.querySelectorAll(".node")];
+        const k = all.indexOf(tapped);
+        const box = tapped.parentElement;
+        const before = all.slice(0, k).filter(n => n.parentElement && n.parentElement.contains(tapped));
+        const after = all.slice(k+1).filter(n => box.contains(n) && noLiBetween(n, box));
+        const nodes = [...before, tapped, ...after];
+        const out = [];
+        for (const n of nodes) {
+            const kind = kindOf(n) || "step";
+            const ts = tokens(movesOf(n));
+            const inv = ts.filter(t => t.inv), nor = ts.filter(t => !t.inv);
+            const tap = n==tapped;
+            const comment = commentOf(n);
+            if (inv.length) out.push({label: kind, inv: true, moves: inv, tap, comment, text: inv.map(m => m.tok).join(" ")});
+            if (nor.length || !inv.length) out.push({label: kind, inv: false, moves: nor, tap: tap && !inv.length, comment, text: nor.map(m => m.tok).join(" ")});
+        }
+        // 解(Solution)はスクランブルから通しで再生する
+        let sol = null;
+        for (const n of nodes) {
+            for (const sk of n.querySelectorAll(".skeleton")) {
+                const lb = sk.querySelector(".sk-label");
+                if (lb && /^Solution/.test(lb.textContent)) sol = sk.textContent.slice(lb.textContent.length);
+            }
+        }
+        if (!sol) {
+            const li = tapped.closest("li.xdr-route");
+            const xs = li && li.querySelector(".xdr-solution");
+            if (xs) sol = xs.textContent.replace(/^[^:：]*[:：]/, "").replace(/\(\d+\)\s*$/, "");
+        }
+        if (!sol && tapped.closest("#solution, .best-solution")) {
+            const sm = document.getElementById("solution_moves");
+            if (sm) sol = sm.textContent;
+        }
+        if (sol) {
+            const ms = tokens(sol).filter(t => !t.inv);
+            if (ms.length) out.push({label: "Solution", inv: false, standalone: true, moves: ms, text: ms.map(m => m.tok).join(" "),
+                comment: `<div class="pl-cm-head">// Solution (${ms.length})</div><div class="node-meta"><span>スクランブルから解の最後まで</span></div>`});
+        }
+        // タップした行(inverse と normal があるなら inverse を先に)
+        let start = out.findIndex(r => r.tap);
+        if (start<0) start = 0;
+        return {rows: out, start};
+    };
+    const open = tapped => {
+        const {rows: rs, start} = collect(tapped);
+        if (!rs.length) return;
+        rows = rs;
+        cur = start;
+        pos = 0;
+        playing = false;
+        elTitle.textContent = `${rows[cur].label}${rows[cur].inv ? " (inverse)" : ""}${rows[cur].text ? ": "+rows[cur].text : ""}`;
+        elRows.innerHTML = "";
+        rows.forEach((r, i) => {
+            const b = document.createElement("button");
+            b.type = "button";
+            b.className = "pl-row"+(r.inv ? " is-inv" : "");
+            b.textContent = `${r.label}${r.inv ? " (inv)" : ""} · ${r.moves.length}`;
+            b.title = r.text || "(手なし)";
+            b.addEventListener("click", () => { playing = false; finishAnim(); cur = i; pos = 0; showRow(); });
+            elRows.appendChild(b);
+        });
+        modal.hidden = false;
+        view = {...VIEW0};
+        setView();
+        showRow();
+        layout();
+    };
+    document.addEventListener("click", e => {
+        const main = e.target.closest(".node-main");
+        if (!main || e.target.closest("button, a, input, select, summary, label")) return;
+        if (window.getSelection && String(window.getSelection()).length>0) return;
+        const node = main.closest(".node");
+        if (!node || node.closest("#player_modal")) return;
+        if (!PLAYER_SCRAMBLE.length) return;
+        open(node);
+    });
+    // 確認用: 今の盤面がそろっているか(持ち替えは問わない)
+    const solved = () => {
+        const faces = {};
+        for (const c of cubies) {
+            const p0s = c.el.querySelectorAll(".pl-face");
+            for (const f of p0s) {
+                const st = f.querySelector("i");
+                if (!st) continue;
+                const n = mulV(c.O, AX[f.dataset.n]);
+                const k = n.map(Math.round).join(",");
+                const onFace = n.findIndex(v => Math.round(v)!=0);
+                if (c.p[onFace]!=Math.round(n[onFace])) return false;
+                (faces[k] = faces[k] || new Set()).add(st.style.background);
+            }
+        }
+        return Object.values(faces).every(x => x.size==1);
+    };
+    const jump = (i, toEnd) => { playing = false; finishAnim(); cur = i; pos = toEnd ? rows[i].moves.length : 0; showRow(); };
+    return {open, tokens, parseMove, _solved: solved, _jump: jump, _rows: () => rows, _cur: () => cur};
 })();

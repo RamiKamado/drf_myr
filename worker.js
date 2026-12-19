@@ -3439,7 +3439,7 @@ function isSolvedBy(scramble, moves) {
 
 // 最適な finish の LS 部分にある「向かい合う面の四分の一回転の組」(U D' など)を
 // スライス + 持ち替えに直して、スケルトンとインサートを作る(解は最適な finish と同じ手順になる)。
-function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, convertHTR = false) {
+function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, convertHTR = false, keep = null) {
     const T = Cube.moveTable;
     const IT = insTables();
     const eq = (a, b) => a.every((v, i) => v==b[i]);
@@ -3454,7 +3454,7 @@ function lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, convertHTR =
     const insert = [], lsMoves = [], htrSk = [];
     const n = finishNormal.length;
     // 同じ段(LS どうし、または HTR どうし)の組だけをインサートに直す。HTR の組は convertHTR のときだけ。
-    const sameGroup = i => lsSet.has(i) ? lsSet.has(i+1) : (convertHTR && i+1<n && !lsSet.has(i+1));
+    const sameGroup = i => lsSet.has(i) ? lsSet.has(i+1) : (convertHTR && i+1<n && !lsSet.has(i+1) && !(keep && keep.has(i)));
     for (let i=0; i<n; i++) {
         if (sameGroup(i) && slicePair[i] && slicePair[i+1]) {
             const a = rl(finishNormal[i]), b = rl(finishNormal[i+1]);
@@ -3746,6 +3746,19 @@ function htrBreaking(scramble, dr, finishNormal, cur) {
     return best;
 }
 
+// 各面がその面の色と向かいの面の色だけ(中段が 90° ずれていない HTR)。面の順は U L F R B D。
+const HTR_OPP = [5, 3, 4, 1, 2, 0];
+function htrAligned(C) {
+    for (let f=0; f<6; f++) {
+        const a = C[f*9+4], b = C[HTR_OPP[f]*9+4];
+        for (let k=0; k<9; k++) {
+            const v = C[f*9+k];
+            if (v!=a && v!=b) return false;
+        }
+    }
+    return true;
+}
+
 function analyzeFinish(scramble, dr, finishNormal) {
     ensurePostDRTables();
     const axis = dr.axis;
@@ -3773,6 +3786,8 @@ function analyzeFinish(scramble, dr, finishNormal) {
         }
     }
     const halfCount = (from, to) => fixed.slice(from, to).filter(m => !isQT(m)).length;
+    const pairFirst = new Array(n).fill(false);
+    for (let i=0; i+1<n; i++) if (slicePair[i] && slicePair[i+1] && !pairFirst[i-1]) pairFirst[i] = true;
 
     let mode = "normal";
     let htrIdx = [], lsIdx = [];
@@ -3787,6 +3802,40 @@ function analyzeFinish(scramble, dr, finishNormal) {
             mode = "inverse";
             htrIdx = [...Array(n-f).keys()].map(i => i+f);
             lsIdx = [...Array(f).keys()];
+        }
+    }
+
+    // HTR 完成時は中段(U/D DR なら E 層)もエッジ・コーナーと同じ向き(各面がその軸の2色だけ)でなければならない。
+    //  最後の qt のあとに残るスライスの組(U D' など)が中段を 90° ずらしている時は、そろう所まで HTR を延ばす。
+    {
+        const startCube = new Cube();
+        for (const m of seq) startCube.move(m);
+        const posAligned = k => {
+            if (k>0 && pairFirst[k-1]) return false;     // 組の途中では切らない
+            const c = new Cube();
+            c.C = startCube.C.slice();
+            for (let i=0; i<k; i++) c.move(fixed[i]);
+            return htrAligned(c.C);
+        };
+        const range = (a, b) => [...Array(Math.max(0, b-a)).keys()].map(i => i+a);
+        const extendNormal = () => {
+            let e = realQT.length ? realQT[realQT.length-1]+1 : 0;
+            while (e<n && !posAligned(e)) e++;
+            mode = "normal";
+            htrIdx = range(0, e);
+            lsIdx = range(e, n);
+        };
+        if (mode=="normal") {
+            extendNormal();
+        } else {
+            let f0 = realQT[0];
+            while (f0>0 && !posAligned(f0)) f0--;
+            if (posAligned(f0)) {
+                htrIdx = range(f0, n);
+                lsIdx = range(0, f0);
+            } else {
+                extendNormal();
+            }
         }
     }
 
@@ -3812,7 +3861,8 @@ function analyzeFinish(scramble, dr, finishNormal) {
             if (k+1<htrFixed.length && htrSlice[k+1]) {
                 k++;
                 cube.move(htrFixed[k]);
-                htrSteps.push({move: htrMoves[k-1]+" "+htrMoves[k], slice: true, subset: cube.hyperParity("U/D")[1]});
+                const io = mode=="normal" ? htrIdx : htrIdx.slice().reverse();
+                htrSteps.push({move: htrMoves[k-1]+" "+htrMoves[k], slice: true, fi: Math.min(io[k-1], io[k]), subset: cube.hyperParity("U/D")[1]});
             }
             continue;
         }
@@ -3866,18 +3916,46 @@ function analyzeFinish(scramble, dr, finishNormal) {
     try {
         const ok = x => x && x.insert && x.solution;
         // DR〜HTR にスライスの組(U D' など)があるときは、HTR の段から外し、最後のスケルトンにまとめてインサートする
-        const htrHasPair = htrSlice.some(x => x);
-        const b2 = htrHasPair ? lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, true) : null;
-        if (ok(b2)) {
-            lsx = b2;
+        // HTR の組はスライスインサートとしてスケルトンへ。ただしスケルトンの HTR 完成時に中段が 90° ずれるなら、
+        // 組のどれかを HTR の手(面の回転)のまま残す(全部外す → 1つ残す → 外さない の順に試す)。
+        const htrPairs = htrIdx.filter(i => pairFirst[i] && htrIdx.includes(i+1));
+        const sideStart = new Cube();
+        for (const m of (mode=="normal" ? seq : reverse(seq))) sideStart.move(m);
+        const skAligned = hm => {
+            const c = new Cube();
+            c.C = sideStart.C.slice();
+            for (const m of hm) c.move(fixAxisMove(axis, m));
+            return htrAligned(c.C);
+        };
+        const tries = htrPairs.length ? [new Set(), ...htrPairs.map(i => new Set([i]))] : [];
+        for (const keep of tries) {
+            const b2 = lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdx, true, keep);
+            if (!ok(b2)) continue;
             const hm = mode=="normal" ? b2.htrSk : reverse(b2.htrSk);
+            if (!skAligned(hm)) continue;
+            lsx = b2;
             htrOut = {moves: hm, slice: hm.map(() => false), idx: htrIdx};
             // HTR の段の手は書き直されている(スライスの組を外し、回転の分だけ名前が変わる)ので、途中の記録の手の名前も合わせる
             const qts = hm.filter(m => m[1]!="2");
-            const kept = htrSteps.filter(x => !x.slice);
-            stepsOut = kept.length-1==qts.length ? kept.map((x, i) => i==0 ? x : {...x, move: qts[i-1]}) : kept;
+            const kept = htrSteps.filter(x => !x.slice || keep.has(x.fi)).map(x => x.slice ? {...x, slice: false} : x);
+            const need = kept.slice(1).reduce((a, x) => a+(x.move.includes(" ") ? 2 : 1), 0);
+            if (need==qts.length) {
+                let q = 0;
+                stepsOut = kept.map((x, i) => {
+                    if (i==0) return x;
+                    const k = x.move.includes(" ") ? 2 : 1;
+                    const mv = qts.slice(q, q+k).join(" ");
+                    q += k;
+                    return {...x, move: mv};
+                });
+            } else {
+                stepsOut = kept;
+            }
             throw "done";
         }
+        // HTR の組を外せない時は、HTR の手(面の回転)として書く
+        htrOut = {moves: htrMoves, slice: htrMoves.map(() => false), idx: htrIdx};
+        stepsOut = htrSteps.map(x => x.slice ? {...x, slice: false} : x);
         const a = lsAndInsertion(scramble, dr, mode, htrMoves, cHTR, eHTR);
         const lsIdxOrdered = lsIdx;
         const b = lsFromFinish(scramble, dr, finishNormal, slicePair, lsIdxOrdered);
