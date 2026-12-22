@@ -2317,7 +2317,10 @@ function emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter) {
     }
     if (!passMoveFilter(finish, dr, moveFilter)) return false;
     post({type: "dr", dr});
-    if (finish) post({type: "finish", finish});
+    if (finish) {
+        post({type: "finish", finish});
+        if (deepList) deepList.push(finish);
+    }
     else post({type: "finish_fail", finish: `> ${maxFinishDepth}`, dr});
     return true;
 }
@@ -2693,6 +2696,7 @@ function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restri
                             type: "finish",
                             finish: finish,
                         });
+                        if (deepList) deepList.push(finish);
                     } else {
                         post({
                             type: "finish_fail",
@@ -3746,6 +3750,368 @@ function htrBreaking(scramble, dr, finishNormal, cur) {
     return best;
 }
 
+// ===== インサート探索(Double Slice)=====
+//  DR から HTR を作り、そのあと half turn だけでコーナーをそろえて、残りが「1つのスライス(LS)」か
+//  「2つのスライス(Double Slice)」のエッジだけになったスケルトンに、解全体のどこかへスライスを最大4つ入れて解く。
+//  インサートは EO / RZP / DR の手の途中にも入るので、DR の手だけの最短解より短くなることがある。
+let DEEP = null;
+function deepInit() {
+    if (DEEP) return DEEP;
+    const T = Cube.moveTable;
+    // エッジと中央の面だけの番号(30個)
+    const ids = [];
+    for (let i=0; i<54; i++) if (i%9==4 || (i%9)%2==1) ids.push(i);
+    const pos = new Int32Array(54).fill(-1);
+    ids.forEach((v, i) => { pos[v] = i; });
+    const small = t => Uint8Array.from(ids.map(v => pos[t[v]]));
+    const P = {};
+    for (const f of "UDFBRL") for (const k of ["", "2", "'"]) P[f+k] = small(T[f+k]);
+    const SL = {};
+    for (const f of "EMS") for (const k of ["", "2", "'"]) SL[f+k] = small(T[f+k]);
+    // DR 軸(U/D)を保つ持ち替え: y^k, x2 y^k。コーナーの番号と面の並び
+    const cornerIdx = ms => { let c = 0; for (const m of ms) c = FIN_CT[FIN_MOVES.indexOf(m)][c]; return c; };
+    const goals = new Map();
+    for (const flip of [false, true]) for (let k=0; k<4; k++) {
+        const seq = [];
+        if (flip) seq.push("R2", "L2");
+        for (let i=0; i<k; i++) seq.push("U", "D'");
+        const rot = [];
+        if (flip) rot.push("x2");
+        for (let i=0; i<k; i++) rot.push("y");
+        let t = [...Array(54).keys()];
+        for (const r of rot) t = Cube.composite([t, T[r]]);
+        goals.set(cornerIdx(seq), {rot: small(t), k, flip});
+    }
+    // コーナーがそろうまでの最短。HTR を作ってから使うので、half turn で届く向き(y2, x2)だけをそろった形とする
+    const cd = new Int8Array(40320).fill(-1);
+    let fr = [...goals].filter(([, g]) => g.k%2==0).map(([c]) => c);
+    for (const c of fr) cd[c] = 0;
+    for (let d=1; fr.length; d++) {
+        const nf = [];
+        for (const c of fr) for (let mi=0; mi<FIN_MOVES.length; mi++) {
+            const y = FIN_CT[mi][c];
+            if (cd[y]<0) { cd[y] = d; nf.push(y); }
+        }
+        fr = nf;
+    }
+    // 各スライスのエッジ(面の番号)。スライスで動き、向かい合う2面の回転でもその場に残らないエッジ
+    const cls = {};
+    for (const X of ["E", "M", "S"]) {
+        const a = [];
+        for (let i=0; i<30; i++) if (ids[i]%9!=4 && SL[X][i]!=i) a.push(i);
+        cls[X] = a;
+    }
+    DEEP = {T, ids, pos, P, SL, goals, cd, cls, H1: new Int32Array(30).map((_, i) => Math.imul(i+1, 0x9E3779B1)|1)};
+    return DEEP;
+}
+const dComp = (a, b, o) => { for (let i=0; i<30; i++) o[i] = a[b[i]]; return o; };
+const dInv = a => { const o = new Uint8Array(30); for (let i=0; i<30; i++) o[a[i]] = i; return o; };
+function dHash(a) {
+    let h = 0x811c9dc5|0;
+    for (let i=0; i<30; i++) h = Math.imul(h^a[i], 16777619);
+    h ^= h>>>15;
+    return h|0;
+}
+const D_HB = 15, D_HM = (1<<D_HB)-1;
+const dHead = new Int32Array(1<<D_HB), dNext = new Int32Array(1<<16), dKey = new Int32Array(1<<16);
+const dPA = new Int16Array(1<<16), dPB = new Int16Array(1<<16);
+
+// スケルトン W(面の回転の列)に、軸 axes のスライスを最大4つ入れて、limit 手以内で解く最短を探す
+function deepInsertInto(D, scramble, Sinv, W, goal, axes, limit) {
+    const n = W.length;
+    // A[i] = W の最初の i 手
+    const A = [Uint8Array.from({length: 30}, (_, i) => i)];
+    for (const m of W) A.push(dComp(A[A.length-1], D.P[m], new Uint8Array(30)));
+    const slack = limit-n;
+    if (slack<-2) return null;
+    // 1つのインサート: 解全体の先頭に直したもの g = A x A^-1
+    const singles = [], seen = new Map();
+    for (let i=0; i<=n; i++) {
+        const Ai = dInv(A[i]);
+        for (const X of axes) for (const k of ["", "2", "'"]) {
+            const g = dComp(dComp(A[i], D.SL[X+k], new Uint8Array(30)), Ai, new Uint8Array(30));
+            const h = dHash(g);
+            if (seen.get(h)===i-1 || seen.get(h)===i) { seen.set(h, i); continue; }   // 平行な手をはさんだだけの同じもの
+            seen.set(h, i);
+            singles.push({i, x: X+k, X, g});
+        }
+    }
+    const len = ins => expandInsertions(W, ins).length;
+    const keep = [];
+    for (const s of singles) {
+        s.cost = len([{pos: s.i, move: s.x}])-n;
+        if (s.cost<=slack+2) keep.push(s);
+    }
+    const m = keep.length;
+    // 目標: g1 g2 g3 g4 = Q = S^-1 rot W^-1
+    const Q = dComp(dComp(Sinv, goal.rot, new Uint8Array(30)), dInv(A[n]), new Uint8Array(30));
+    let best = null, bestLen = limit+1;
+    const tryIns = list => {
+        const ins = list.map(s => ({pos: s.i, move: s.x}));
+        const sol = expandInsertions(W, ins);
+        if (sol.length<bestLen) {
+            if (!isSolvedBy(scramble, sol)) return;
+            bestLen = sol.length;
+            best = {insert: ins, solution: sol};
+        }
+    };
+    const same = (a, b) => { for (let i=0; i<30; i++) if (a[i]!=b[i]) return false; return true; };
+    // 左側: 0〜2個
+    dHead.fill(-1);
+    let cnt = 0;
+    const add = (h, a, b) => {
+        if (cnt>=65535) return;
+        dKey[cnt] = h; dPA[cnt] = a; dPB[cnt] = b;
+        dNext[cnt] = dHead[h&D_HM]; dHead[h&D_HM] = cnt++;
+    };
+    const buf = new Uint8Array(30), buf2 = new Uint8Array(30), buf3 = new Uint8Array(30);
+    add(dHash(A[0]), -1, -1);
+    for (let a=0; a<m; a++) {
+        add(dHash(keep[a].g), a, -1);
+        for (let b=a+1; b<m; b++) {
+            const x = keep[a], y = keep[b];
+            if (x.i==y.i && x.X==y.X) continue;
+            if (x.cost+y.cost>slack+2) continue;
+            add(dHash(dComp(x.g, y.g, buf)), a, b);
+        }
+    }
+    const inv = keep.map(s => dInv(s.g));
+    const look = (q, c, d) => {
+        const h = dHash(q);
+        const cc = (c>=0 ? keep[c].cost : 0)+(d>=0 ? keep[d].cost : 0);
+        for (let e=dHead[h&D_HM]; e>=0; e=dNext[e]) {
+            if (dKey[e]!=h) continue;
+            const a = dPA[e], b = dPB[e];
+            // 4つより少ないときは左側だけで数える(同じものを2度数えない)
+            if (c>=0 && b<0) continue;
+            const last = b;
+            if (c>=0 && (last>c)) continue;
+            const cost = cc+(a>=0 ? keep[a].cost : 0)+(b>=0 ? keep[b].cost : 0);
+            if (n+cost>bestLen) continue;                 // 隣り合うインサートで1手ぶん縮む余裕を見る
+            const g = a<0 ? A[0] : b<0 ? keep[a].g : dComp(keep[a].g, keep[b].g, buf3);
+            if (!same(g, q)) continue;
+            tryIns([a, b, c, d].filter(v => v>=0).map(v => keep[v]));
+        }
+    };
+    look(Q, -1, -1);
+    for (let d=0; d<m; d++) {
+        dComp(Q, inv[d], buf);
+        look(buf, d, -1);
+        for (let c=0; c<d; c++) {
+            const x = keep[c], y = keep[d];
+            if (x.i==y.i && x.X==y.X) continue;
+            if (x.cost+y.cost>slack+2) continue;
+            look(dComp(buf, inv[c], buf2), c, d);
+        }
+    }
+    return best;
+}
+
+// 1つの DR について、cur 手より短い解をインサートで探す。必ず HTR を作ってから LS / Double Slice に進む
+function deepSearch(scramble, dr, cur, deadline) {
+    const D = deepInit(), H = htrbInit();
+    const rzp = dr.rzp, eo = rzp.eo, axis = dr.axis;
+    const N = [...eo.normal, ...rzp.normal, ...dr.normal];
+    const I = [...eo.inverse, ...rzp.inverse, ...dr.inverse];
+    const Irev = reverse(I);
+    const fx = m => fixAxisMove(axis, m);
+    const ufx = m => XD_UNFIX[axis][m[0]]+m.slice(1);
+    // DR 軸を U/D にそろえた向きで計算する
+    const fScr = scramble.map(fx), fN = N.map(fx), fIrev = Irev.map(fx);
+    const cube = new Cube();
+    for (const m of fIrev) cube.move(m);
+    for (const m of fScr) cube.move(m);
+    for (const m of fN) cube.move(m);
+    const c2 = new Cube2(cube);
+    let Sp = Uint8Array.from({length: 30}, (_, i) => i);
+    for (const m of fScr) Sp = dComp(Sp, D.P[m], new Uint8Array(30));
+    const Sinv = dInv(Sp);
+    const pre = simplifyMoves([...fN, ...fIrev]).length;
+    let limit = cur-1, best = null, nodes = 0, tried = 0;
+    const path = [];
+    const c0 = D.cd[c2.C];
+    const firstBan = N.length>0 ? fx(N[N.length-1])[0] : "";
+    let cut = -1;                 // 初めて HTR になったときの手数(まだなら -1)
+    const leaf = c => {
+        const X = path.map(mi => FIN_MOVES[mi]);
+        const W = simplifyMoves([...fN, ...X, ...fIrev]);
+        if (W.length>limit+1) return;
+        // 残りのエッジが、どのスライスにあるか(X の後の盤面を、コーナーの向きに合わせて見る)
+        const goal = D.goals.get(c);
+        let q = new Uint8Array(30);
+        // X の後の盤面 = I^-1 S N X。そろった向き rot と比べる
+        let st = Uint8Array.from(stP);
+        for (const m of X) { dComp(st, D.P[m], q); const t = st; st = q; q = t; }
+        const bad = [];
+        for (const x of ["E", "M", "S"]) if (D.cls[x].some(i => st[i]!=goal.rot[i])) bad.push(x);
+        if (bad.length>2) return;
+        const axes = bad.slice();
+        // センターのずれ(持ち替え)は、その軸のスライスを入れないと戻らない
+        if (goal.k%2==1 && !axes.includes("E")) axes.push("E");
+        if (axes.length==0 && (goal.k || goal.flip)) axes.push("E");
+        if (axes.length>2) return;
+        tried++;
+        const r = deepInsertInto(D, fScr, Sinv, W, goal, axes, limit);
+        if (r) {
+            limit = r.solution.length-1;
+            best = {X, W, cut, ins: r.insert, solution: r.solution, bad: bad.length ? bad : axes};
+        }
+    };
+    let stP = Uint8Array.from({length: 30}, (_, i) => i);
+    for (const m of [...fIrev, ...fScr, ...fN]) stP = dComp(stP, D.P[m], new Uint8Array(30));
+    const NM = FIN_MOVES.length;
+    let L = 0;
+    const isHTR = (c, a, b) => H.cs[c] && H.e1s[a] && H.e2s[b] && H.set.has(H.key(c, a, b));
+    const f = (c, a, b, depth, prev) => {
+        if (nodes>DEEP_NODES) return;
+        nodes++;
+        // HTR になったら、そのあとは half turn だけ
+        const enter = cut<0 && isHTR(c, a, b);
+        if (enter) cut = depth;
+        if (depth==L) {
+            if (cut>=0 && D.cd[c]==0) leaf(c);
+        } else if (depth+Math.max(D.cd[c], cut<0 ? Math.max(H.cbd[c*24+b], H.abd[a*24+b]) : 0)<=L) {
+            const base = prev*NM;
+            for (let mi=0; mi<NM; mi++) {
+                if (!FIN_ALLOW[base+mi]) continue;
+                if (cut>=0 && FIN_MOVES[mi][1]!="2") continue;
+                if (depth==0 && FIN_MOVES[mi][0]==firstBan) continue;
+                path.push(mi);
+                f(FIN_CT[mi][c], FIN_E1T[mi][a], FIN_E2T[mi][b], depth+1, mi);
+                path.pop();
+            }
+        }
+        if (enter) cut = -1;
+    };
+    for (L=c0; pre+L<=limit+3 && nodes<=DEEP_NODES && Date.now()<deadline; L++) f(c2.C, c2.E1, c2.E2, 0, NM);
+    if (!best) return null;
+    // 元の向きに戻す(スライスは面に合わせて名前と向きが変わる)
+    const X = best.X.map(ufx);
+    const skeleton = best.W.map(ufx);
+    const insert = markInsertions(best.ins.map(x => ({pos: x.pos, move: deepUnfixSlice(axis, x.move)})));
+    const solution = expandInsertions(skeleton, insert);
+    if (solution.length!=best.solution.length || !isSolvedBy(scramble, solution)) return null;
+    const htrMoves = X.slice(0, best.cut), dsMoves = X.slice(best.cut);
+    return {
+        htrMoves, dsMoves, skeleton, insert, solution,
+        slices: best.bad.map(x => deepUnfixSlice(axis, x)[0]).sort(),
+        htrTotal: simplifyMoves([...N, ...htrMoves, ...Irev]).length,
+        skTotal: skeleton.length,
+    };
+}
+// ===== 等価な EO =====
+//  同じ側だけが違う2つの EO(手順 A, B)について、そろった状態から A' B と回して
+//   ・HTR(half turn だけで戻せる)になる → HTR 的に等価(DRM・ARM、スイッチ後の配置、同じ手で作った DR の subset が同じ)
+//   ・ある軸の DR になる               → その軸の DR 的に等価(その軸の DRM と、スイッチ後のその軸の配置が同じ)
+function eoEquivalence(eos) {
+    const H = htrbInit();
+    const inHTR = cube => {
+        if (!htrAligned(cube.C)) return false;
+        const c = new Cube2(cube);
+        return H.set.has(H.key(c.C, c.E1, c.E2));
+    };
+    // U/D 軸の DR か(面の順は U L F R B D。E 層のエッジの向きも見る)
+    const inDR = C => {
+        for (const f of [0, 5]) for (let k=0; k<9; k++) { const v = C[f*9+k]; if (v!="U" && v!="D") return false; }
+        for (const f of [2, 4]) for (const k of [3, 5]) { const v = C[f*9+k]; if (v!="F" && v!="B") return false; }
+        return true;
+    };
+    const res = {};
+    const get = id => res[id] || (res[id] = {htr: [], dr: {}});
+    const groups = new Map();
+    for (const e of eos) {
+        for (const side of ["normal", "inverse"]) {
+            const mine = side=="normal" ? e.normal : e.inverse, other = side=="normal" ? e.inverse : e.normal;
+            if (mine.length==0) continue;
+            const k = e.axis+"|"+side+"|"+other.join(" ");
+            if (!groups.has(k)) groups.set(k, []);
+            groups.get(k).push({id: e.id, m: mine});
+        }
+    }
+    const test = (a, b, axis) => {
+        const c = new Cube();
+        for (const m of reverse(a)) c.move(axis ? fixAxisMove(axis, m) : m);
+        for (const m of b) c.move(axis ? fixAxisMove(axis, m) : m);
+        return c;
+    };
+    // 代表と比べて組にまとめる(等価は推移的)
+    const cluster = (list, same, add) => {
+        const cl = [];
+        for (const e of list) {
+            const g = cl.find(g => same(g[0].m, e.m));
+            if (g) g.push(e); else cl.push([e]);
+        }
+        for (const g of cl) if (g.length>1) for (const e of g) add(e.id, g.filter(x => x.id!=e.id).map(x => x.id));
+    };
+    for (const [k, list] of groups) {
+        if (list.length<2) continue;
+        cluster(list, (a, b) => inHTR(test(a, b, null)), (id, o) => { const r = get(id); r.htr = [...new Set([...r.htr, ...o])]; });
+        for (const axis of ["U/D", "F/B", "R/L"]) {
+            if (k.startsWith(axis)) continue;
+            cluster(list, (a, b) => inDR(test(a, b, axis).C), (id, o) => { const r = get(id); r.dr[axis] = [...new Set([...(r.dr[axis] || []), ...o])]; });
+        }
+    }
+    return res;
+}
+
+let DEEP_NODES = 60000;
+let deepList = null;
+// 見つかった DR を、短い順に浅く → 残りの時間で上位を深く調べる。短くなったものは finish を差し替えて送り直す
+function deepRun(scramble, finishes, budget, moveFilter) {
+    const t0 = Date.now(), deadline = t0+budget;
+    const items = finishes.filter(f => f.stages).map(f => ({f, t: routeMoveTotals(f, f.dr).fin}));
+    let improved = 0, checked = 0;
+    const seen = new Set();
+    // [調べる量, 件数の上限, 最短から何手差までを見るか]
+    for (const [nodes, max, gap] of [[5000, 150, 6], [60000, Infinity, 3], [5000, Infinity, 99]]) {
+        items.sort((a, b) => a.t-b.t);
+        const top = items.length ? items[0].t : 0;
+        let i = 0;
+        for (const it of items.slice()) {
+            if (Date.now()>=deadline || i>=max || it.t>top+gap) break;
+            i++;
+            if (nodes==5000 && seen.has(it)) continue;
+            DEEP_NODES = nodes;
+            let r = null;
+            try { r = deepSearch(scramble, it.f.dr, it.t, deadline); } catch (err) { r = null; }
+            if (!seen.has(it)) { seen.add(it); checked++; }
+            if (!r) continue;
+            const old = it.f.stages.deep;
+            it.f.stages.deep = r;
+            if (!passMoveFilter(it.f, it.f.dr, moveFilter)) { it.f.stages.deep = old; continue; }
+            it.t = r.solution.length;
+            improved++;
+            post({type: "finish", finish: it.f, update: true});
+        }
+    }
+    return {improved, checked, total: items.length};
+}
+// U/D 軸に向けた座標のスライスを、元の軸での名前に直す
+const DEEP_SLICE = {};
+function deepUnfixSlice(axis, mv) {
+    if (!DEEP_SLICE[axis]) {
+        const T = Cube.moveTable, tbl = {};
+        const eq = (a, b) => a.every((v, i) => v==b[i]);
+        // 回転 r で、すべての面について「fix した手 = r の後の手」になるものを探す
+        const rots = [[]];
+        for (const r of ["x", "x2", "x'", "z", "z'", "y", "y2", "y'"]) rots.push([r]);
+        for (const r of ["x", "x2", "x'", "z", "z'"]) for (const q of ["y", "y2", "y'"]) rots.push([r, q]);
+        for (const r of rots) {
+            const t = Cube.composite([[...Array(54).keys()], ...r.map(k => T[k])]);
+            const ti = []; t.forEach((v, i) => { ti[v] = i; });
+            const conj = m => Cube.composite([t, m, ti]);
+            if (!["U", "D", "F", "B", "R", "L"].every(f => eq(conj(T[f]), T[XD_UNFIX[axis][f]]))) continue;
+            for (const X of ["E", "M", "S"]) for (const k of ["", "2", "'"]) {
+                const c = conj(T[X+k]);
+                for (const Y of ["E", "M", "S"]) for (const j of ["", "2", "'"]) if (eq(c, T[Y+j])) tbl[X+k] = Y+j;
+            }
+            break;
+        }
+        DEEP_SLICE[axis] = tbl;
+    }
+    return DEEP_SLICE[axis][mv];
+}
+
 // 各面がその面の色と向かいの面の色だけ(中段が 90° ずれていない HTR)。面の順は U L F R B D。
 const HTR_OPP = [5, 3, 4, 1, 2, 0];
 function htrAligned(C) {
@@ -3999,10 +4365,12 @@ function routeMoveTotals(finish, dr) {
     const pre = dr.moves+rzp.moves+eo.moves;
     const st = finish.stages;
     const x = st && st.lsx;
-    const fin = st && st.breaking ? st.breaking.solution.length
+    const fin = st && st.deep ? st.deep.solution.length
+        : st && st.breaking ? st.breaking.solution.length
         : x && x.insert && x.solution ? x.solution.length
         : simplifyMoves([...eo.normal, ...rzp.normal, ...dr.normal, ...finish.normal, ...reverse([...eo.inverse, ...rzp.inverse, ...dr.inverse])]).length;
     if (!st) return {htr: null, ls: null, fin};
+    if (st.deep) return {htr: st.deep.htrTotal, ls: st.deep.skTotal, fin};
     if (st.breaking) {
         // HTR breaking: HTR まで(DR の手)→ そこから解く。LS の段はないので解全体と同じにする
         return {htr: pre+st.breaking.htrMoves.length, ls: fin, fin};
@@ -4858,6 +5226,28 @@ function xdDRM(C, c, P) {
     return `${be}e${bc}c`;
 }
 
+// RZP-Xs の時点の盤面を数えた、実際の DR-○c○e。
+//  xdDRM はトリガーを選ぶための分類で、その場で反転しているエッジ(fe)を数えない。画面にはこちらを出す。
+//   e, c   : c の色を P の面で見たときの bad edge(fe を含む)と bad corner
+//   fe     : そのうち、位置は合っていて反転しているだけのエッジ
+//   ce, cc : センター基準で c 軸の DR として数えた値(P が c と違うときは上と別の数になる)
+function xdRealDRM(scramble, r) {
+    if (r.cofirst || !r.rzpMoves || !r.rzpDRM) return null;
+    const mine = [...r.seo, ...r.rzpMoves];
+    const cube = r.side=="normal" ? xdSideCube("normal", scramble, [...mine], r.pre) : xdSideCube("inverse", scramble, [...mine], r.pre);
+    const cols = XD_AXIS_COLORS[r.c], pf = XD_AXIS_COLORS[r.P];
+    const faceOf = f => "ULFRBD"[f/9|0];
+    let c = 0, e = 0, fe = 0;
+    for (const p of Cube.CORNER_STICKERS) if (!cols.includes(cube.C[p.find(x => pf.includes(faceOf(x)))])) c++;
+    for (const p of Cube.EDGE_STICKERS) {
+        const f = p.find(x => pf.includes(faceOf(x)));
+        const has = p.some(x => cols.includes(cube.C[x]));
+        if (f===undefined) { if (has) e++; }
+        else if (!cols.includes(cube.C[f])) { e++; if (has) fe++; }
+    }
+    return {e, c, fe, ce: cube.drBadEdge(r.c), cc: cube.drBadCorner(r.c)};
+}
+
 // アルゴの形が一致するか(R/L = トリガー軸、U/D = DR軸、F/B = EO軸。四分の一回転の向きは問わない)
 function xdAlgMatch(win, alg, lastAxis, P, e) {
     const a = alg.split(" ");
@@ -5520,13 +5910,15 @@ function xdFixRange(X, C, c, lastFace0, minD, maxD, maxSols) {
 // 見つかったルートを DR として組み立て、finish まで探して送る。
 //  種類ごとに「解の手数」の短いものを Max number 件まで選ぶ。
 //  DR の手数 + finish の下限 の小さい順に調べ、上位に入れないものは finish を探さない(枝刈り)。
+let XDR_TIES_CUT = false;     // 最短と同じ手数の解を、時間内に調べ切れなかった
 function postXDR(scramble, results, opt, seos = [], partials = []) {
     // ツリーの根(sEO)と、DR まで届かなかった DR-Xs を先に送る
     for (const s of seos) post({type: "xdr_seo", seo: s});
     if (!moveFilterActive(opt.moveFilter)) {
-        partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side, xsCase: xdRouteXsCase(scramble, p)}}));
+        partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side, xsCase: xdRouteXsCase(scramble, p), rzpReal: xdRealDRM(scramble, p)}}));
     }
     flushPost();
+    XDR_TIES_CUT = false;
     const t0 = Date.now();
     const cap = opt.maxNumber;
     const SLACK = 1;     // DR と finish の継ぎ目の打ち消しで減る分(実測では 0〜1 手)
@@ -5538,6 +5930,10 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
     };
     const seenSol = new Set();
     const kthOf = g => g.list.length>=cap ? g.list[g.list.length-1].num : Infinity;
+    // 全種類を通した最短。これと同じ手数の解は、件数の上限(cap)を超えてもすべて残す
+    let bestAll = Infinity;
+    const maxOk = g => Math.max(kthOf(g)-1, g.list.length>=cap ? bestAll : Infinity);
+    const trim = g => { while (g.list.length>cap && g.list[g.list.length-1].num>bestAll) g.list.pop(); };
     // finish を付けて上位の一覧に入れる(入らなければ false)
     const offer = (g, r, dr, finish) => {
         const brk = HTR_BREAKING;
@@ -5552,14 +5948,15 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
         if (!passMoveFilter(finish, dr, opt.moveFilter)) return false;
         const num = routeMoveTotals(finish, dr).fin;
-        if (num>=kthOf(g)) return false;
-        const x = finish.stages.breaking || finish.stages.lsx;
+        if (num>maxOk(g)) return false;
+        const x = finish.stages.deep || finish.stages.breaking || finish.stages.lsx;
         const sol = x && x.solution ? x.solution.join(" ") : "";
         if (sol && seenSol.has(sol)) return false;     // 同じ解は1つだけ
         if (sol) seenSol.add(sol);
         g.list.push({r, dr, finish, num});
+        if (num<bestAll) bestAll = num;
         g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
-        if (g.list.length>cap) g.list.pop();
+        trim(g);
         return true;
     };
     const makeDR = r => {
@@ -5594,14 +5991,14 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         const gEnd = Date.now()+Math.max(0, tA-Date.now())/(glist.length-gi);
         let K = g.items[0].key-SLACK;
         while (Date.now()<gEnd && K<=60) {
-            if (g.list.length>=cap && kthOf(g)<=K) break;      // 上位が確定
+            if (g.list.length>=cap && maxOk(g)<K) break;       // 上位が確定(最短と同じ手数のものは全部調べる)
             let any = false;
             for (const it of g.items) {
                 if (it.done) continue;
                 if (it.key-SLACK>K) break;
                 any = true;
                 // 上位に入る見込みのある深さまで: finish ≤ min(K, kth−1) − DR + SLACK
-                const limit = Math.min(opt.finishMaxDepth, Math.min(K, kthOf(g)-1)-it.r.total+SLACK);
+                const limit = Math.min(opt.finishMaxDepth, Math.min(K, maxOk(g))-it.r.total+SLACK);
                 if (limit<0) { it.done = true; continue; }
                 const finish = searchFinish(scramble, it.dr, limit);
                 if (finish) {
@@ -5620,6 +6017,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             K++;
         }
     });
+    for (const g of groups.values()) if (g.items.some(it => !it.done && it.key-SLACK<=bestAll)) XDR_TIES_CUT = true;
     // finish が Finish max depth 以内にない DR も、枠が余っていれば出す(EDH と同じく「> N」)
     if (!moveFilterActive(opt.moveFilter)) {
         for (const g of groups.values()) {
@@ -5643,8 +6041,14 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             if (!leaves.has(key) || leaves.get(key).r.fix.length>r.fix.length) leaves.set(key, {r, base});
         }
         const order = [...leaves.values()].sort((a, b) => a.base-b.base || a.r.fix.length-b.r.fix.length);
-        for (const {r, base} of order) {
-            if (Date.now()-t0>opt.postTimeLimit) break;
+        // 1周目: いまの最短と同じか、より短くなるものだけを全部の DR-Xs で調べる(最短の解をもれなく並べるため)。
+        // 2周目: 残りの時間で、種類ごとの上位に入るものを調べる。
+        const tB = Math.max(t0+opt.postTimeLimit, Date.now())+(opt.tieTime===undefined ? 5000 : opt.tieTime);
+        const tEnd = pass => pass==1 ? tB : Math.min(tB, t0+opt.postTimeLimit+1000);
+        const fixCache = new Map();
+        for (const pass of [1, 2]) for (const leaf of order) {
+            const {r, base} = leaf;
+            if (Date.now()>tEnd(pass)) { if (pass==1) XDR_TIES_CUT = true; break; }
             const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
             const drAxis = r.drAxis || r.c;
             const N = [], I = [...r.pre];
@@ -5659,29 +6063,37 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
                 ? xdSideCube(r.side, scramble, [], r.side=="normal" ? r.pre : []) : null;
             // 修正後の DR の finish の下限(表を引くだけ)で並べ、見込みのあるものから調べる。
             //  inverse 側の DR でも finish の手数は同じ(逆手順)なので、修正する側の盤面で測る。
+            let fixes = fixCache.get(leaf);
+            if (!fixes) {
             const fx = m => FIN_FIX_AXIS[drAxis][m[0]]+m.substr(1);
             const baseF = new Cube();
             for (const m of reverse(other)) baseF.move(fx(m));
             for (const m of (fixSide=="normal" ? scramble : reverse(scramble))) baseF.move(fx(m));
             for (const m of mine) baseF.move(fx(m));
-            const fixes = xdFixRange(X, cube.C, drAxis, lf, r.fix.length, maxD, opt.altPerLeaf).map(fix => {
+            fixes = xdFixRange(X, cube.C, drAxis, lf, r.fix.length, maxD, opt.altPerLeaf).map(fix => {
                 const c = new Cube();
                 c.C = [...baseF.C];
                 for (const m of fix) c.move(fx(m));
                 return {fix, score: base+fix.length+finishHeuristic(c)};
             });
             fixes.sort((a, b) => a.score-b.score || a.fix.length-b.fix.length);
-            for (const {fix, score} of fixes) {
-                if (Date.now()-t0>opt.postTimeLimit) break;
+            fixes = fixes.filter(f => f.score-SLACK-2<=bestAll+8).slice(0, 400);
+            fixCache.set(leaf, fixes);
+            }
+            for (const fo of fixes) {
+                const {fix, score} = fo;
+                if (Date.now()>tEnd(pass)) { if (pass==1) XDR_TIES_CUT = true; break; }
                 if (fix.join(" ")==r.fix.join(" ")) continue;
                 const xs = xdPairCount(fix);
                 const kind = r.fe==8 && xs==2 ? "pseudo" : (r.e==drAxis ? "wrong" : (xs==0 ? "eofree" : "fe"));
                 if (!opt.types[kind]) continue;
                 const r2 = {...r, fix, xs, kind, total: base+fix.length, alt: true};
                 const g = groupOf(r2);
-                const kth = kthOf(g);
-                if (score-SLACK-2>=kth) continue;     // 下限から見て上位に入らない(開始の半回転の合流の分も余裕をみる)
-                const limit = Math.min(opt.finishMaxDepth, kth-r2.total+SLACK-1);
+                const ok = pass==1 ? bestAll : maxOk(g);
+                if (score-SLACK-2>ok) { if (pass==1) break; continue; }     // score の小さい順
+                if (fo.done>=ok) continue;                                  // もう ok 手まで調べた
+                fo.done = ok;     // 下限から見て上位に入らない(開始の半回転の合流の分も余裕をみる)
+                const limit = Math.min(opt.finishMaxDepth, ok-r2.total+SLACK);
                 if (limit<0) continue;
                 // EDH で見つかる形(EO を保つ手だけで DR)は除く
                 if (Cs && xdEDHFindable(X, Cs.C, [...r.seo, ...(r.rzpMoves || []), ...r.xsMoves, ...fix], r.c, opt.edhEOMaxDepth-r.pre.length)) continue;
@@ -5708,6 +6120,30 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
         }
     }
+    // インサート探索(Double Slice)も、上位に残ったものだけ
+    if (opt.deepBudget>0) {
+        const deadline = Date.now()+opt.deepBudget;
+        const its = [...groups.values()].flatMap(g => g.list).filter(it => it.finish && it.finish.stages).sort((a, b) => a.num-b.num);
+        for (const nodes of [5000, 60000]) {
+            for (const it of its) {
+                if (Date.now()>=deadline) break;
+                DEEP_NODES = nodes;
+                const st = it.finish.stages, old = st.deep;
+                try {
+                    const r = deepSearch(scramble, it.dr, routeMoveTotals(it.finish, it.dr).fin, deadline);
+                    if (r) st.deep = r;
+                    if (r && !passMoveFilter(it.finish, it.dr, opt.moveFilter)) st.deep = old;
+                } catch (err) {
+                    st.deep = old;
+                }
+                it.num = routeMoveTotals(it.finish, it.dr).fin;
+            }
+        }
+        for (const g of groups.values()) g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
+    }
+    // 後の探索で最短が縮んだら、それに合わせて上限を超えた分を外す
+    for (const g of groups.values()) for (const it of g.list) if (it.num<bestAll) bestAll = it.num;
+    for (const g of groups.values()) trim(g);
     const top = {};
     for (const [k, g] of groups) top[k] = g.list;
 
@@ -5724,6 +6160,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             fixSide: r.fixSide || r.xsSide || r.side,
             htrMoves: r.htrMoves || [], late: !!r.late,
             xsCase: xdRouteXsCase(scramble, r),
+            rzpReal: xdRealDRM(scramble, r),
             cofirst: !!r.cofirst, cdrC: r.cdrC, cdrP: r.cdrP, drAxis: r.drAxis || r.c,
             cdrCase: r.cofirst ? xdRouteCdrCase(scramble, r) : null,
         };
@@ -5739,8 +6176,13 @@ onmessage = e => {
     }
     onlyXDR = !!data.OnlyXDR;
     HTR_BREAKING = !!data.HTRBreaking;
+    const deepBudget = +data.DeepBudget || 0;
+    deepList = deepBudget>0 && !onlyXDR ? [] : null;
 
     const eos = searchEO(data.scramble, data.EOMaxDepth, data.EONiss, data.EOMaxNumber);
+    if (!onlyXDR) {
+        try { post({type: "eo_equiv", equiv: eoEquivalence(eos)}); } catch (err) {}
+    }
     let rzps = [];
     if (onlyXDR) {
         // EDH は別のワーカーが探す
@@ -5768,6 +6210,15 @@ onmessage = e => {
         searchARDR(data.scramble, ars, data.DRMaxDepth, data.DRMaxNumber, data.finishMaxDepth, data.DRCases, data.MoveFilter, 2);
     }
 
+    // Double Slice などのインサート探索
+    if (deepList && deepList.length>0) {
+        post({type: "deep_start"});
+        flushPost();
+        const r = deepRun(data.scramble, deepList, deepBudget, data.MoveFilter);
+        post({type: "deep_end", ...r});
+        deepList = null;
+    }
+
     // DR-fe / wrong-axis / pseudo DR (EDH 以外のルート)
     if (data.XDR && data.XDR.use) {
         post({type: "xdr_start"});
@@ -5788,6 +6239,7 @@ onmessage = e => {
             postTimeLimit: 4000,
             postCands: 1500,        // 種類ごとに finish を調べる候補の数(DR の短い順)
             timeLimit: 15000,
+            deepBudget: Math.min(deepBudget, 8000),
             edhEOMaxDepth: data.EOMaxDepth,
             finishMaxDepth: data.finishMaxDepth,
             drCases: data.XDR.drCases || data.DRCases,
@@ -5806,7 +6258,7 @@ onmessage = e => {
                 all = [...all, ...co];
             }
             const posted = postXDR(data.scramble, all, opt, results.seos, results.partials);
-            post({type: "xdr_end", found: results.length, posted, timedOut: !!results.timedOut});
+            post({type: "xdr_end", found: results.length, posted, timedOut: !!results.timedOut, tiesCut: XDR_TIES_CUT});
         } catch (err) {
             post({type: "xdr_end", found: 0, posted: 0, timedOut: false, error: String(err)});
         }

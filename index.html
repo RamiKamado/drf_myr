@@ -4,7 +4,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta charset="utf-8">
     <meta property="og:title" content="FMC DR Finder">
-    <meta property="og:description" content="This tool finds DRs (Domino Reductions) and their optimal (using DR moves) solution.">
+    <meta property="og:description" content="FMC のスクランブルから DR(Domino Reduction)のルートと解を探すツール">
     <title>FMC DR Finder</title>
     <link rel="stylesheet" href="bulma.min.css">
     <style>
@@ -90,7 +90,7 @@
   <body>
     <header class="app-header">
       <h1>FMC DR Finder</h1>
-      <p>Finds DRs (Domino Reductions) and their optimal solution using DR moves.</p>
+      <p>スクランブルから EO → RZP / AR → DR → HTR → finish のルートを探します。</p>
     </header>
 
     <div class="layout">
@@ -123,31 +123,33 @@
         </style>
         <section class="card">
           <div class="card-head">
-            <h2>Scramble <span class="has-text-weight-normal" style="color: var(--muted); font-size: 13px">(+ part of your solution)</span></h2>
+            <h2>スクランブル</h2>
             <div style="display: flex; gap: 6px; flex-shrink: 0">
-              <button id="history_open" class="button is-small is-light" type="button" title="過去に探したスクランブル">History</button>
-              <button id="random" class="button is-small is-light">Random</button>
+              <button id="history_open" class="button is-small is-light" type="button" title="過去に探したスクランブル">履歴</button>
+              <button id="random" class="button is-small is-light">ランダム</button>
+              <button id="share" class="button is-small is-light" type="button" style="display: none" title="このスクランブルで開くリンクをコピー">共有リンク</button>
             </div>
           </div>
           <textarea id="input" class="textarea" placeholder="R' U' F R' D F2 D F2 L2 U R2 U' F2 R2 U' R2 F' D2 L2 U L2 R U2 B2 R' U' F
 
 (L U' F) // EO (F/B) (3/3)" rows="3"></textarea>
+          <p class="sub" style="margin-top: 6px">途中までの解も続けて書けます。( ) の中は inverse、// の後ろはコメント。</p>
           <details class="keyboard">
-            <summary>Keyboard</summary>
+            <summary>キーボード</summary>
             <div class="keyrow"><button type="button" class="key">F</button><button type="button" class="key">B</button><button type="button" class="key">R</button><button type="button" class="key">L</button><button type="button" class="key">U</button><button type="button" class="key">D</button></div>
             <div class="keyrow"><button type="button" class="key">F2</button><button type="button" class="key">B2</button><button type="button" class="key">R2</button><button type="button" class="key">L2</button><button type="button" class="key">U2</button><button type="button" class="key">D2</button></div>
             <div class="keyrow"><button type="button" class="key">F'</button><button type="button" class="key">B'</button><button type="button" class="key">R'</button><button type="button" class="key">L'</button><button type="button" class="key">U'</button><button type="button" class="key">D'</button></div>
             <div class="keyrow"><button type="button" class="key">(</button><button type="button" class="key">)</button><button type="button" class="key">//</button><button type="button" class="key">←</button></div>
           </details>
           <div class="actions">
-            <button id="start" class="button is-link btn-main">Start</button>
-            <button id="stop" class="button is-danger btn-main" style="display: none">Stop</button>
+            <button id="start" class="button is-link btn-main">探索開始</button>
+            <button id="stop" class="button is-danger btn-main" style="display: none">停止</button>
             <div id="progress" style="display: none">
               <progress class="progress is-link is-small" max="100"></progress>
             </div>
           </div>
           <p id="parse" style="display: none">
-            Parsed scramble: <span id="scramble"></span>
+            読み取った手順: <span id="scramble"></span>
           </p>
           <p id="visualize" style="display: none">
             <canvas id="canvas" width="350" height="150"></canvas>
@@ -236,11 +238,11 @@
         </style>
         <section id="settings_panel" class="card settings" style="padding: 0" aria-label="Settings">
           <div class="settings-head">
-            <h2>Settings</h2>
+            <h2>設定</h2>
             <button type="button" id="settings_close" class="button is-light" aria-label="設定を閉じる">閉じる</button>
           </div>
           <details class="group">
-            <summary>Presets <small>save / load settings</small></summary>
+            <summary>プリセット <small>設定の保存・読み込み</small></summary>
             <div class="group-body preset-box">
               <div class="preset-row">
                 <div class="select is-small is-fullwidth"><select id="preset_list" aria-label="保存した設定"></select></div>
@@ -255,20 +257,20 @@
             </div>
           </details>
           <details class="group" data-desktop-open>
-            <summary>Search <small>depth / number / NISS</small></summary>
+            <summary>探索 <small>手数・件数・NISS</small></summary>
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="rzp_use">
-                <span><b>Use RZP</b><small>Human findable DRs more likely.</small></span>
+                <span><b>RZP を経由する</b><small>人が見つけやすい DR になりやすくなります。</small></span>
               </label>
               <label class="check">
                 <input type="checkbox" id="ar_use">
-                <span><b>Use AR</b><small>EO → AR → DR. AR から DR は DR 軸の quarter turn を使わない(例: R U2 R)。</small></span>
+                <span><b>AR を経由する</b><small>EO → AR → DR。AR から DR は DR 軸の quarter turn を使いません(例: R U2 R)。</small></span>
               </label>
               <div class="matrix">
                 <div></div>
-                <div class="mh">Max depth</div>
-                <div class="mh">Max number</div>
+                <div class="mh">最大手数</div>
+                <div class="mh">最大件数</div>
                 <div class="mh">NISS</div>
 
                 <div class="ml">EO</div>
@@ -316,12 +318,12 @@
                 <div class="na">–</div>
                 <div class="na">–</div>
               </div>
-              <p class="sub">Max number “All” shows every result within the max depth (it can take long).</p>
+              <p class="sub">最大件数を All にすると、最大手数までの結果をすべて出します(時間がかかることがあります)。</p>
             </div>
           </details>
 
           <details class="group">
-            <summary>Special RZP <small>extra RZP cases</small></summary>
+            <summary>Special RZP <small>追加で探す RZP の形</small></summary>
             <div class="group-body">
             <div class="chip-group">
               <div class="chip-head">6e4c</div>
@@ -389,14 +391,14 @@
           </details>
 
           <details class="group">
-            <summary>DR <small>trigger / cases</small></summary>
+            <summary>DR <small>トリガー・subset</small></summary>
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="restrict_trigger_form">
-                <span><b>Restrict DR trigger</b><small>Restrict RZP to DR to [DR move*]+[DR trigger] form.</small></span>
+                <span><b>DR トリガーの形に限る</b><small>RZP → DR を [DR の手] + [DR トリガー] の形だけにします。</small></span>
               </label>
               <div>
-                <p class="sub" style="margin-bottom: 6px">DR case (HTR subset) to show</p>
+                <p class="sub" style="margin-bottom: 6px">探す DR の HTR subset</p>
                 <div style="display: flex; flex-direction: column; gap: 6px">
             <div class="chips">
               <label class="chip"><input type="checkbox" id="dr_case_0c0"><span>0c0</span></label>
@@ -426,8 +428,18 @@
           </details>
 
           <details class="group group-htr">
-            <summary>HTR <small>HTR breaking</small></summary>
+            <summary>HTR・仕上げ <small>Double Slice / HTR breaking</small></summary>
             <div class="group-body">
+              <div>
+                <p class="field-label-s">インサート探索(Double Slice)</p>
+                <div class="select is-small is-fullwidth"><select id="deep_level" aria-label="インサート探索">
+                  <option value="0">使わない</option>
+                  <option value="4000">軽く(最大4秒)</option>
+                  <option value="10000">標準(最大10秒)</option>
+                  <option value="30000">しっかり(最大30秒)</option>
+                </select></div>
+                <p class="sub" style="margin-top: 6px">HTR を作ったあと、half turn でスライスを1つ(LS)か2つ(Double Slice)だけ残したスケルトンに、EO〜DR の手の途中も含めてスライスを最大4つ入れます。DR からの最短解より短くなることがあります。普通の結果を出したあとに続けて探します。</p>
+              </div>
               <label class="check">
                 <input type="checkbox" id="htr_breaking">
                 <span><b>HTR breakingを使う</b><small>HTR の後、half turn だけでなく quarter turn も使って(例: R L U2 L R')短く解けるルートも探します。EDH / non-EDH 両方に効きます。探索は少し遅くなります。</small></span>
@@ -436,15 +448,15 @@
           </details>
 
           <details class="group group-xdr">
-            <summary>Non-EDH DR <small>DR-fe / wrong-axis / pseudo</small></summary>
+            <summary>non-EDH <small>DR-fe / wrong-axis / pseudo DR</small></summary>
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="xdr_use">
-                <span><b>Search non-EDH routes</b><small>EDH と同時に(別のワーカーで)、Slice EO から DR-Xs を経由する DR と CO-first を探します(数秒かかります)。</small></span>
+                <span><b>non-EDH のルートも探す</b><small>EDH と同時に(別のワーカーで)、Slice EO から DR-Xs を経由する DR と CO-first を探します(数秒かかります)。</small></span>
               </label>
               <div id="xdr_body" class="xdr-settings">
                 <div>
-                  <p class="sub" style="margin-bottom: 6px">Route types</p>
+                  <p class="sub" style="margin-bottom: 6px">ルートの種類</p>
                   <div class="chips">
                     <label class="chip chip-fe"><input type="checkbox" id="xdr_type_fe"><span>DR-fe</span></label>
                     <label class="chip chip-wrong"><input type="checkbox" id="xdr_type_wrong"><span>wrong-axis</span></label>
@@ -455,8 +467,8 @@
                 </div>
                 <div class="matrix xdr-matrix">
                   <div></div>
-                  <div class="mh">Max depth</div>
-                  <div class="mh">Max number</div>
+                  <div class="mh">最大手数</div>
+                  <div class="mh">最大件数</div>
                   <div class="mh">NISS</div>
 
                   <div class="ml">sEO<small>Slice EO</small></div>
@@ -512,10 +524,10 @@
                   </select></div>
                 </div>
                 <div>
-                  <p class="sub" style="margin-bottom: 6px">RZP-Xs の DR-○c○e / DR trigger(fe は無視)</p>
+                  <p class="sub" style="margin-bottom: 6px">RZP-Xs の DR-fe-○c○e / DR trigger</p>
                   <label class="check" style="margin-bottom: 8px">
                     <input type="checkbox" id="xdr_restrict">
-                    <span><b>Restrict DR trigger</b><small>RZP-Xs → DR-Xs を [DR moves] + [選んだトリガー] の形に限る。</small></span>
+                    <span><b>DR トリガーの形に限る</b><small>RZP-Xs → DR-Xs を [DR moves] + [選んだトリガー] の形に限る。</small></span>
                   </label>
                   <div class="xtrig-list">
                   <div class="chip-group">
@@ -625,7 +637,7 @@
                   </div>
                 </div>
                 <div>
-                <p class="field-label-s">Max moves <span>(non-EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
+                <p class="field-label-s">最大手数 <span>(non-EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
                 <div class="move-limits">
                   <label><span>HTR</span><div class="select is-small is-fullwidth"><select id="xdr_max_htr" aria-label="HTR 完成までの手数"></select></div></label>
                   <label><span>LS</span><div class="select is-small is-fullwidth"><select id="xdr_max_ls" aria-label="LS(スケルトン)までの手数"></select></div></label>
@@ -634,22 +646,22 @@
               </div>
                 <label class="check">
                   <input type="checkbox" id="xdr_late">
-                  <span><b>Slice fix after HTR</b><small>DR-Xs のまま(センターずれ・fe を残して)HTR を作り、その後でスライス修正するルートも探します。</small></span>
+                  <span><b>HTR のあとでスライス修正</b><small>DR-Xs のまま(センターずれ・fe を残して)HTR を作り、その後でスライス修正するルートも探します。</small></span>
                 </label>
                 <label class="check">
                   <input type="checkbox" id="xdr_use_eo">
-                  <span><b>Start from EDH EOs too</b><small>通常の EO から wrong-axis / pseudo DR / DR-fe を探します。</small></span>
+                  <span><b>EDH の EO からも始める</b><small>通常の EO から wrong-axis / pseudo DR / DR-fe を探します。</small></span>
                 </label>
-                <p class="sub">Max number は種類ごとの件数。EDH で見つかる形(EO → EO を保つ手で DR)は除きます。DR-Xs の NISS を「RZP後」にすると、RZP-Xs の後に反対側でも DR-Xs → DR を探します。DR の NISS を「DR-Xs後」にすると、DR-Xs の後に反対側でスライス修正(DR)も探します。</p>
+                <p class="sub">最大件数は種類ごとの件数。EDH で見つかる形(EO → EO を保つ手で DR)は除きます。DR-Xs の NISS を「RZP後」にすると、RZP-Xs の後に反対側でも DR-Xs → DR を探します。DR の NISS を「DR-Xs後」にすると、DR-Xs の後に反対側でスライス修正(DR)も探します。</p>
               </div>
             </div>
           </details>
 
           <details class="group" data-desktop-open>
-            <summary>Filters <small>moves / probability / shortest</small></summary>
+            <summary>絞り込み <small>手数・確率・最短のみ</small></summary>
             <div class="group-body">
               <div>
-                <p class="field-label-s">Max moves <span>(EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
+                <p class="field-label-s">最大手数 <span>(EDH: HTR / LS / finish までの合計手数がこれ以下のルートだけ)</span></p>
                 <div class="move-limits">
                   <label><span>HTR</span><div class="select is-small is-fullwidth"><select id="max_htr" aria-label="HTR 完成までの手数"></select></div></label>
                   <label><span>LS</span><div class="select is-small is-fullwidth"><select id="max_ls" aria-label="LS(スケルトン)までの手数"></select></div></label>
@@ -658,7 +670,7 @@
               </div>
 
               <div>
-                <p class="field-label-s">DR probability <span>(RZP badges and filter)</span></p>
+                <p class="field-label-s">DR になる確率 <span>(RZP のバッジと絞り込み)</span></p>
                 <div class="inline-selects">
                   <div class="select is-small is-fullwidth"><select id="prob_filter_mode" aria-label="Moves and method">
                     <option value="7_pair">7手以内: ペア数</option>
@@ -669,39 +681,39 @@
                   </select></div>
                   <div class="select is-small is-fullwidth"><select id="prob_filter_threshold" aria-label="Threshold"></select></div>
                 </div>
-                <p class="sub" style="margin-top: 6px">Badges show the probability for the moves chosen here. 6・7手は10%刻み(≥50% など)、5手は実測値です。</p>
+                <p class="sub" style="margin-top: 6px">ここで選んだ手数で DR になる確率をバッジに出します。6・7手は10%刻み(≥50% など)、5手は実測値です。</p>
               </div>
               <label class="check">
                 <input type="checkbox" id="prob_filter_use">
-                <span><b>Filter by DR probability</b><small>Show only RZPs that reach the threshold (normal or inverse).</small></span>
+                <span><b>確率で絞る</b><small>normal か inverse のどちらかが、しきい値以上の RZP だけにします。</small></span>
               </label>
               <label class="check">
                 <input type="checkbox" id="show_shortest_dr_only">
-                <span><b>Shortest DR only</b><small>Show only the shortest RZP-to-DR case(s) for each RZP.</small></span>
+                <span><b>最短の DR だけ</b><small>RZP ごとに、いちばん短い DR だけを表示します。</small></span>
               </label>
               <label class="check">
                 <input type="checkbox" id="hide_redundant_eo">
-                <span><b>Hide redundant EO</b><small>If an axis has an EO of ≤4 moves, hide 5-move EOs on that axis.</small></span>
+                <span><b>余分な EO を隠す</b><small>4手以下の EO がある軸では、5手の EO を隠します。</small></span>
               </label>
             </div>
           </details>
 
           <details class="group">
-            <summary>Display <small>best per depth</small></summary>
+            <summary>表示 <small>EO の手数ごとの最短</small></summary>
             <div class="group-body">
               <label class="check">
                 <input type="checkbox" id="show_best_per_eo">
-                <span><b>Best per EO</b><small>Show the best solution for each EO length.</small></span>
+                <span><b>EO の手数ごとの最短解</b><small>EO が3手のとき、4手のとき…の最短解を並べます。</small></span>
               </label>
               <label class="check">
                 <input type="checkbox" id="show_best_per_eo_rzp">
-                <span><b>Best per EO+RZP</b><small>Show the best solution for each EO+RZP length.</small></span>
+                <span><b>EO+RZP の手数ごとの最短解</b><small>EO+RZP までの手数ごとの最短解を並べます。</small></span>
               </label>
             </div>
           </details>
 
           <div class="settings-foot">
-            <button id="reset" class="button is-small is-light">Reset settings</button>
+            <button id="reset" class="button is-small is-light">設定を初期値に戻す</button>
           </div>
         </section>
       </aside>
@@ -756,8 +768,8 @@
           .best-list li p { margin: 0 0 4px; overflow-wrap: anywhere; }
           .best-list li > p { margin: 0 0 8px; }
 
-          #drs_title { margin: 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; font-weight: 700; }
-          #drs {
+          :is(#drs_title, #xdr_title) { margin: 0; padding: 12px 16px; background: var(--card); border: 1px solid var(--line); border-bottom: 0; border-radius: 10px 10px 0 0; font-weight: 700; }
+          :is(#drs, #xdr_list) {
             margin: 0;
             padding: 4px 16px 12px;
             background: var(--card);
@@ -767,10 +779,10 @@
             list-style: none;
             overflow-wrap: anywhere;
           }
-          #drs ul { list-style: none; margin: .35rem 0 0 .3rem; padding: 0 0 0 .85rem; border-left: 2px solid #e1e6ee; }
-          #drs li { margin: .55rem 0; line-height: 1.5; }
-          #drs > li { margin: 0; padding: .6rem 0; border-top: 1px solid #edf0f4; }
-          #drs > li:first-child { border-top: 0; }
+          :is(#drs, #xdr_list) ul { list-style: none; margin: .35rem 0 0 .3rem; padding: 0 0 0 .85rem; border-left: 2px solid #e1e6ee; }
+          :is(#drs, #xdr_list) li { margin: .55rem 0; line-height: 1.5; }
+          :is(#drs, #xdr_list) > li { margin: 0; padding: .6rem 0; border-top: 1px solid #edf0f4; }
+          :is(#drs, #xdr_list) > li:first-child { border-top: 0; }
           #drs details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
 
           /* ルートの各段: 1行目 = 手順・段階・手数・タグ / 2行目以降 = 情報(項目単位で折り返す) */
@@ -809,10 +821,9 @@
           .route-badge { display: inline-block; font-size: 11px; font-weight: 700; letter-spacing: .04em; border-radius: 4px; padding: 1px 7px; margin-right: 6px; vertical-align: .1em; }
           .rb-edh { background: #e3ebfd; color: #1d47b0; }
           .rb-xdr { background: #6b3fb8; color: #fff; }
-          .xdr-card { border-top: 4px solid #6b3fb8; }
-          .xdr-card .card-head { flex-wrap: wrap; }
           .xdr-status { font-size: 13px; color: var(--muted); }
-          .xdr-flow { margin: -2px 0 8px; }
+          .xdr-status { margin: 0; }
+          .xdr-status:empty { display: none; }
           .xdr-filters { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
           .xchip {
             --k: #5d6877; --kbg: #eef1f5;
@@ -827,7 +838,6 @@
           /* 表示切り替えのチップも、タブのすぐ下に固定する */
           .chip-bar { position: sticky; top: calc(var(--scr-h-on, 0px) + var(--tabs-h, 60px)); z-index: 19;
             background: var(--bg); margin: 0 -6px 10px; padding: 6px 6px 8px; }
-          .xdr-card .chip-bar { background: var(--card); margin: 0 0 10px; padding: 6px 0 8px; }
           .k-rzp { --k: #3c5ccf; }
           .k-ar { --k: #9a4b0e; }
           /* EDH の表示切り替え: RZP だけ / AR だけ */
@@ -914,17 +924,8 @@
           .move-limits label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); font-weight: 600; }
           .xdr-solution { margin: 0 0 8px; font-weight: 700; font-size: 14.5px; overflow-wrap: anywhere; }
           /* non-EDH のツリー(EDH と同じ形) */
-          #xdr_list { overflow-wrap: anywhere; }
-          #xdr_list ul { list-style: none; margin: .35rem 0 0 .3rem; padding: 0 0 0 .85rem; border-left: 2px solid #e1e6ee; }
-          #xdr_list li { margin: .55rem 0; line-height: 1.5; }
-          #xdr_list > li { margin: 0; padding: .6rem 0; border-top: 1px solid #edf0f4; }
-          #xdr_list > li:first-child { border-top: 0; }
-          #xdr_list > li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
           .xdr-route { --k: #5d6877; border-left: 3px solid var(--k); padding: 2px 0 4px 10px; }
           .xdr-none .sub { margin: 0; font-size: 12.5px; }
-          #xdr_best { margin-bottom: 12px; }
-          #xdr_best .xdr-item { border: 1px solid var(--line); border-left: 4px solid var(--k); border-radius: 8px; padding: 10px 10px 12px 12px; }
-          .xdr-best-label { margin: 0 0 4px; font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; }
           .node-seo .kind, .node-mseo .kind { background: #e0f3f0; color: #0b6c62; }
           .node-drs .kind, .node-drxs .kind { background: #f1ecfb; color: #5b34a0; }
           .node-pseudodr .kind { background: #6b3fb8; color: #fff; }
@@ -962,12 +963,108 @@
           .steps .node.is-special { padding-left: 12px; }
           .status details li { display: flex; flex-direction: column; gap: 4px; }
           @media (max-width: 600px) {
-            #drs { font-size: 14px; padding: 2px 12px 10px; }
-            #drs ul { margin-left: .1rem; padding-left: .6rem; }
+            :is(#drs, #xdr_list) { font-size: 14px; padding: 2px 12px 10px; }
+            :is(#drs, #xdr_list) ul { margin-left: .1rem; padding-left: .6rem; }
             .node .mv { font-size: 15px; }
             .node-sides { gap: 3px 8px; }
             .card { padding: 12px 13px; }
           }
+          /* 解の一覧 */
+          .xselect { font: 600 12.5px/1.4 inherit; font-family: inherit; color: var(--muted); background: #fff; border: 1px solid #aab3bf; border-radius: 999px; padding: 3px 8px; max-width: 100%; cursor: pointer; }
+          #edh_filters, #xdr_filters { align-items: center; }
+          .chip-bar .xselect { width: 100px; }
+          .chip-scroll { display: flex; flex-wrap: wrap; gap: 6px; }
+          .rk-sub .xchip, .xsol-foot .xchip { font-size: 11px; padding: 0 8px; }
+          .rk-sub { align-items: center; row-gap: 3px !important; }
+          /* non-EDH の最短の解(同じ手数はすべて並べる) */
+          #xsolution .xsol-head { background: #142131; color: #fff; border-radius: 10px 10px 0 0; padding: 12px 16px 0; }
+          #xsolution .label { font-size: 12px; color: #b9c4d3; }
+          #xsolution ol { list-style: none; margin: 0; padding: 0; }
+          .xsol-bar { background: #142131; color: #fff; padding: 8px 16px 14px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
+          .xsol-item + .xsol-item > .xsol-bar { border-top: 1px solid #33445c; padding-top: 12px; }
+          .xsol-moves { font-size: clamp(18px, 2.4vw, 24px); font-weight: 700; overflow-wrap: anywhere; }
+          .xsol-num { font-size: 15px; font-weight: 700; background: #fff; color: #142131; border-radius: 999px; padding: 1px 10px; }
+          .xsol-foot { flex: 1 1 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; }
+          .xsol-foot .xchip { border-color: transparent; }
+          .xsol-sub { font-size: 12px; color: #b9c4d3; }
+          .is-many .xsol-head { display: flex; align-items: center; gap: 8px; padding-bottom: 4px; }
+          .is-many .xsol-moves { font-size: clamp(16px, 2vw, 20px); }
+          .is-many .xsol-bar { padding: 10px 16px; }
+          .xsol-body { display: none; background: var(--card); border: 1px solid var(--line); border-top: 0; padding: 12px 16px; }
+          .xsol-item.is-open > .xsol-body { display: block; }
+          .xsol-item:last-child > div:last-child { border-radius: 0 0 10px 10px; }
+          .xsol-item:last-child:not(.is-open) > .xsol-bar { border-radius: 0 0 10px 10px; }
+          @media (max-width: 480px) {
+            #edh_filters, #xdr_filters { gap: 4px; flex-wrap: nowrap; }
+            #edh_filters, .chip-scroll { overflow-x: auto; scrollbar-width: none; }
+            .chip-scroll { flex: 1 1 0; min-width: 0; flex-wrap: nowrap; gap: 4px; }
+            .chip-bar .xchip { padding: 3px 7px; font-size: 12px; flex: none; }
+            .chip-bar .xselect { width: 74px; padding: 3px 2px 3px 6px; font-size: 12px; flex: none; }
+            .eo-table table { width: 100%; font-size: 11.5px; }
+            #eo_table td, #eo_table th { padding: 3px 2px; }
+          }
+          :is(#drs, #xdr_list).hide-empty > li.no-dr { display: none; }
+          .xselect.is-on { background: #0b6c62; border-color: #0b6c62; color: #fff; }
+          .k-star { --k: #a16207; }
+          .rk-head { flex-wrap: wrap; margin-bottom: 4px; }
+          .rk-sort { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
+          #rank_status:empty, #xrank_status:empty { display: none; }
+          #rank_list, #xrank_list { list-style: none; margin: 0; padding: 0; }
+          .rk { display: grid; grid-template-columns: minmax(0, 1fr) 44px; border-top: 1px solid #edf0f4; }
+          .rk:first-child { border-top: 0; }
+          .rk-main { display: flex; gap: 10px; align-items: flex-start; text-align: left; background: none; border: 0; padding: 9px 4px; margin: 0; font: inherit; color: inherit; border-radius: 8px; }
+          button.rk-main { cursor: pointer; }
+          button.rk-main:hover { background: var(--soft); }
+          .rk-n { flex: none; min-width: 2.1em; text-align: center; font-weight: 800; font-size: 16px; line-height: 1.5; font-variant-numeric: tabular-nums; color: #fff; background: #142131; border-radius: 6px; }
+          .rk-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+          .rk-sol { font-weight: 700; font-size: 14.5px; line-height: 1.45; overflow-wrap: anywhere; }
+          .rk-sub { display: flex; flex-wrap: wrap; gap: 0 10px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+          .rk-sub .is-good { color: #15803d; font-weight: 700; }
+          .rk-sub .is-how { color: #0e7490; font-weight: 700; }
+          .rk-star { background: none; border: 0; font-size: 22px; line-height: 1; color: #8a95a5; cursor: pointer; min-height: 44px; }
+          .rk-star.is-on { color: #b7791f; }
+          .rk-body { grid-column: 1 / -1; padding: 2px 0 12px; }
+          .rk-acts { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
+          .rk-foot { display: flex; flex-wrap: wrap; gap: 8px; }
+          .rk-foot:has(button:not([style*="none"])) { margin-top: 8px; }
+          .rk-none { color: var(--muted); font-size: 13.5px; padding: 8px 0; }
+          .rk-main:focus-visible, .rk-star:focus-visible, .eo-tools button:focus-visible, .xselect:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+          .sol-acts { margin-left: auto; display: flex; gap: 6px; }
+          #solution.is-folded { border-radius: 10px; }
+          #solution.is-folded + #solution_pre { display: none !important; }
+          /* 見つかった数 */
+          .stats > summary, .glossary > summary { cursor: pointer; font-size: 14px; }
+          .stats #stats_line { color: var(--muted); margin-left: 6px; font-variant-numeric: tabular-nums; }
+          .stats[open] > summary, .glossary[open] > summary { margin-bottom: 10px; }
+          .eo-table { overflow-x: auto; margin-bottom: 10px; }
+          .eo-table table { border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+          .eo-table th, .eo-table td { border: 1px solid #e1e6ee; padding: 3px 7px; text-align: center; white-space: nowrap; }
+          .eo-table th { background: var(--soft); font-weight: 600; color: var(--muted); }
+          .eo-table td.z { color: #b4bcc8; }
+          .eo-table th, .eo-table td { text-align: center !important; }
+          .glossary dl { margin: 0; font-size: 13.5px; display: grid; gap: 8px; }
+          .glossary dt { font-weight: 700; }
+          .glossary dd { margin: 0; color: #3c4754; }
+          /* ツリー: EO ごとに折りたたむ */
+          :is(#drs_title, #xdr_title) h2 { margin: 0; font-size: 15px; font-weight: 700; }
+          .tree-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 8px; }
+          :is(#drs, #xdr_list) > li.eo-item:not(.is-open) > ul { display: none !important; }
+          .eo-tools { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-top: 6px; }
+          .eo-tools button { font: 600 12.5px/1.4 inherit; font-family: inherit; border-radius: 999px; border: 1px solid #b9c6e6; background: #fff; color: #1d47b0; padding: 4px 11px; min-height: 30px; cursor: pointer; }
+          .eo-tools .eo-toggle { background: var(--accent-soft); }
+          .eo-tools .eo-eqbtn { border-color: #cfd6e0; color: var(--muted); }
+          .eo-tools .tri { display: inline-block; margin-right: 5px; }
+          .is-open > .eo-tools .tri { transform: rotate(90deg); }
+          .eo-nodr { font-size: 12.5px; color: #8a95a5; }
+          .eo-eqlist { flex: 1 1 100%; background: var(--soft); border-radius: 8px; padding: 8px 10px; font-size: 12.5px; color: var(--muted); max-height: 260px; overflow-y: auto; }
+          .eo-eqlist p { margin: 0 0 4px; }
+          .eo-eqlist p b { color: var(--ink); }
+          .eo-eqlist div { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 8px; }
+          .eo-eqlist .eo-eq { color: var(--ink); border-color: #cfd6e0; }
+          :is(#drs, #xdr_list) li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
+          .ap-ok { color: #15803d; }
+          .results .tag.q-bad { color: #6b7280; }
+          .node-doubleslice .kind { background: #d9f0f4; color: #0b5563; text-transform: none; }
           footer { color: var(--muted); font-size: 12.5px; padding: 4px 2px 8px; }
 
           /* EDH / non-EDH の切り替えタブ(上部に固定) */
@@ -998,7 +1095,7 @@
           }
           .rtab.is-active .rtab-best { background: #fff; }
           .rtab-best.is-muted { font-size: 13px; font-weight: 600; }
-          .tab-panel { display: flex; flex-direction: column; gap: 14px; }
+          .tab-panel, .tab-inner { display: flex; flex-direction: column; gap: 14px; }
           .tab-panel[hidden] { display: none; }
           footer p { margin: 0 0 4px; }
         </style>
@@ -1014,82 +1111,164 @@
         </div>
 
         <div id="tab_edh" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_edh">
-        <section class="card status-card">
-          <p id="empty">Enter a scramble and press <b>Start</b>. Results appear here as they are found.</p>
-          <div class="status">
-            <div id="eo_depth" style="display: none">
-              EO depth: <b id="eo_depth_num"></b>
-            </div>
-            <div id="eo_number" style="display: none">
-              EO number: <b id="eo_number_num"></b><span id="eo_hidden_num"></span> (<span id="eo_number_depths"></span>)
-              <details id="eo_list_details">
-                <summary>Show all</summary>
-                <ul id="eo_list_content"></ul>
-              </details>
-            </div>
-            <div id="rzp_depth" style="display: none">
-              EO+RZP depth: <b id="rzp_depth_num"></b>
-            </div>
-            <div id="rzp_number" style="display: none">
-              RZP number: <b id="rzp_number_num"></b><span id="rzp_hidden_num"></span>
-              <details id="rzp_list_details">
-                <summary>Show all</summary>
-                <ul id="rzp_list_content"></ul>
-              </details>
-            </div>
-            <div id="dr_depth" style="display: none">
-              EO+RZP+DR depth: <b id="dr_depth_num"></b>
-            </div>
-            <div id="dr_number" style="display: none">
-              DR number: <b id="dr_number_num"></b> (unique: <span id="dr_unique_num"></span>) (<span id="dr_number_subsets"></span>)
-            </div>
-          </div>
-        </section>
-
+        <p id="empty" class="card">スクランブルを入力して <b>探索開始</b> を押すと、見つかったものから順に表示します。</p>
+        <style id="subset_css"></style>
         <div id="edh_filters" class="xdr-filters chip-bar" style="display: none"></div>
         <div>
           <div id="solution" style="display: none">
-            <span class="label">Best solution</span>
+            <span class="label">最短の解</span>
             <span id="solution_moves"></span>
             <span id="solution_moves_num"></span>
-            <button id="copy_solution" type="button" class="button is-small is-light">Copy</button>
+            <span class="sol-acts">
+              <button id="solution_toggle" type="button" class="button is-small is-light">内訳を閉じる</button>
+              <button id="copy_solution" type="button" class="button is-small is-light">コピー</button>
+            </span>
           </div>
           <div id="solution_pre" style="display: none"></div>
         </div>
 
+        <section id="ranking" class="card" style="display: none">
+          <div class="card-head rk-head">
+            <h2>解の一覧</h2>
+            <label class="rk-sort">並べ替え
+              <select id="rank_sort" class="xselect">
+                <option value="num">解が短い順</option>
+                <option value="dr">DR が短い順</option>
+                <option value="htr">HTR が短い順</option>
+                <option value="eo">EO が短い順</option>
+              </select></label>
+          </div>
+          <p id="rank_status" class="sub" aria-live="polite"></p>
+          <ol id="rank_list"></ol>
+          <div class="rk-foot">
+            <button type="button" id="rank_more" class="button is-small is-light" style="display: none">もっと見る</button>
+            <button type="button" id="rank_copy" class="button is-small is-light" style="display: none">★をまとめてコピー</button>
+          </div>
+        </section>
+
+        <details id="stats_card" class="card stats" style="display: none">
+          <summary><b>見つかった数</b> <span id="stats_line"></span></summary>
+          <div id="eo_table" class="eo-table"></div>
+          <div class="status">
+            <div id="eo_depth" style="display: none">
+              EO の手数: <b id="eo_depth_num"></b>
+            </div>
+            <div id="eo_number" style="display: none">
+              EO: <b id="eo_number_num"></b><span id="eo_hidden_num"></span> (<span id="eo_number_depths"></span>)
+              <details id="eo_list_details">
+                <summary>すべて表示</summary>
+                <ul id="eo_list_content"></ul>
+              </details>
+            </div>
+            <div id="rzp_depth" style="display: none">
+              EO+RZP の手数: <b id="rzp_depth_num"></b>
+            </div>
+            <div id="rzp_number" style="display: none">
+              RZP: <b id="rzp_number_num"></b><span id="rzp_hidden_num"></span>
+              <details id="rzp_list_details">
+                <summary>すべて表示</summary>
+                <ul id="rzp_list_content"></ul>
+              </details>
+            </div>
+            <div id="dr_depth" style="display: none">
+              EO+RZP+DR の手数: <b id="dr_depth_num"></b>
+            </div>
+            <div id="dr_number" style="display: none">
+              DR: <b id="dr_number_num"></b> (重複を除いて <span id="dr_unique_num"></span>) (<span id="dr_number_subsets"></span>)
+            </div>
+          </div>
+        </details>
+
         <section id="best_per_eo" class="card best-list" style="display: none">
-          <div class="card-head"><h2>Best solutions of each EO</h2></div>
+          <div class="card-head"><h2>EO の手数ごとの最短解</h2></div>
           <ul id="best_per_eo_list"></ul>
         </section>
         <section id="best_per_eo_rzp" class="card best-list" style="display: none">
-          <div class="card-head"><h2>Best solutions of each EO+RZP</h2></div>
+          <div class="card-head"><h2>EO+RZP の手数ごとの最短解</h2></div>
           <ul id="best_per_eo_rzp_list"></ul>
         </section>
 
-
         <div>
-          <p id="drs_title" style="display: none"><span class="route-badge rb-edh">EDH</span> Routes (EO → RZP / AR → DR → finish)</p>
+          <div id="drs_title" style="display: none">
+            <h2><span class="route-badge rb-edh">EDH</span>EO ごとのルート</h2>
+            <div class="tree-tools">
+              <select id="tree_sort" class="xselect" aria-label="EO の並べ替え">
+                <option value="best">解が短い順</option>
+                <option value="order">EO が短い順</option>
+              </select>
+              <button type="button" id="tree_open" class="button is-small is-light">すべて開く</button>
+              <button type="button" id="tree_close" class="button is-small is-light">すべて閉じる</button>
+              <button type="button" id="tree_empty" class="button is-small is-light" style="display: none"></button>
+            </div>
+          </div>
           <ul id="drs" style="display: none"></ul>
         </div>
         </div>
 
         <div id="tab_xdr" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_xdr" hidden>
         <section id="xdr_off" class="card">
-          <p class="sub" style="font-size: 14px">non-EDH(DR-fe / wrong-axis / pseudo DR)の探索はオフです。設定の「Non-EDH DR」で「Search non-EDH routes」をオンにしてください。</p>
+          <p class="sub" style="font-size: 14px">non-EDH(DR-fe / wrong-axis / pseudo DR)の探索はオフです。設定の「non-EDH」で「non-EDH のルートも探す」をオンにしてください。</p>
           <button type="button" id="xdr_enable" class="button is-small" style="margin-top: 8px">オンにして探索</button>
         </section>
-        <section id="xdr_section" class="card xdr-card" style="display: none">
-          <div class="card-head">
-            <h2><span class="route-badge rb-xdr">non-EDH</span> DR-fe / wrong-axis / pseudo DR</h2>
-            <span id="xdr_status" class="xdr-status"></span>
+        <div id="xdr_section" class="tab-inner" style="display: none">
+        <p id="xdr_status" class="sub xdr-status" aria-live="polite"></p>
+        <div id="xdr_filters" class="xdr-filters chip-bar" style="display: none"></div>
+        <section id="xsolution" style="display: none"></section>
+
+        <section id="xranking" class="card" style="display: none">
+          <div class="card-head rk-head">
+            <h2>解の一覧</h2>
+            <label class="rk-sort">並べ替え
+              <select id="xrank_sort" class="xselect">
+                <option value="num">解が短い順</option>
+                <option value="dr">DR が短い順</option>
+                <option value="htr">HTR が短い順</option>
+                <option value="eo">sEO が短い順</option>
+              </select></label>
           </div>
-          <p class="sub xdr-flow">sEO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → LS → finish。CO-first は cDR → DR-fe → DR。DR まで届かなかったルートも表示します。</p>
-          <div id="xdr_filters" class="xdr-filters chip-bar"></div>
-          <div id="xdr_best" style="display: none"></div>
-          <ul id="xdr_list" class="xdr-list"></ul>
+          <p id="xrank_status" class="sub"></p>
+          <ol id="xrank_list"></ol>
+          <div class="rk-foot">
+            <button type="button" id="xrank_more" class="button is-small is-light" style="display: none">もっと見る</button>
+            <button type="button" id="xrank_copy" class="button is-small is-light" style="display: none">★をまとめてコピー</button>
+          </div>
         </section>
+
+        <details id="xstats_card" class="card stats">
+          <summary><b>見つかった数</b> <span id="xstats_line"></span></summary>
+          <div id="xstats_table" class="eo-table"></div>
+          <p class="sub">sEO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → LS → finish。CO-first は cDR → DR-fe → DR。</p>
+        </details>
+
+        <div>
+          <div id="xdr_title" style="display: none">
+            <h2><span class="route-badge rb-xdr">non-EDH</span>sEO ごとのルート</h2>
+            <div class="tree-tools">
+              <select id="xtree_sort" class="xselect" aria-label="sEO の並べ替え">
+                <option value="best">解が短い順</option>
+                <option value="order">sEO が短い順</option>
+              </select>
+              <button type="button" id="xtree_open" class="button is-small is-light">すべて開く</button>
+              <button type="button" id="xtree_close" class="button is-small is-light">すべて閉じる</button>
+              <button type="button" id="xtree_empty" class="button is-small is-light" style="display: none"></button>
+            </div>
+          </div>
+          <ul id="xdr_list" style="display: none"></ul>
+        </div>
+        </div>
         </div>
 
+        <details class="card glossary">
+          <summary><b>記号と用語</b></summary>
+          <dl>
+            <dt>◎(RZP の行)</dt><dd>ARM+Pairs の基準で、その側から DR を探す価値がある RZP。DR-4c4e / 4c2e / 7c8e だけに付きます。<a href="https://blog.uesyuu.com/post/2025-12-03-dr-tips/">うえしゅうさんの記事</a></dd>
+            <dt>DR-fe-○c○e(RZP-Xs の行)</dt><dd>DR-fe(反転エッジを許す DR)までに直す bad の数。「R/L colors on F/B」なら、R/L の色を F/B 面で見て数えます。fe(位置は合っていて反転しているエッジ)は数に入れず、本数を横に出します。</dd>
+            <dt>良 subset / 重い subset</dt><dd>良は、12手以下の DR のうち 0c0、4a1 4e、4a2 4e、4b2 2e、2c3 2e、2c3 4e。重いは 0c3、0c4、4a4、4b4、4b5、2c5。<a href="https://blog.uesyuu.com/post/2025-12-03-dr-tips/">基準</a>・<a href="https://blog.uesyuu.com/post/2023-11-23-htr-subsets/">subset の解説</a></dd>
+            <dt>等価EO</dt><dd>HTR 的に等価な EO どうしは、反対側に移ったあとの配置も、同じ手で作った DR の subset も同じです。片方を調べれば済みます。<a href="https://note.com/squid_sushi/n/na66314f22980">いかのおすしさんの記事</a></dd>
+            <dt>Double Slice</dt><dd>HTR を作ったあと、2つのスライスのエッジだけが残った状態。2つの軸それぞれにスライスを入れて解きます。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
+            <dt>HTR breaking</dt><dd>HTR のあとに quarter turn を使って短く解く方法。<a href="https://note.com/zuborunrun/n/n7315f1512e09">ズボランさんの記事</a></dd>
+          </dl>
+        </details>
         <footer>
           <p>Based on <a href="https://sanya.sweetduet.info/cube/dr_finder/">sanya.sweetduet.info/cube/dr_finder</a> by <a href="https://twitter.com/kusano_k">@kusano_k</a></p>
         </footer>
@@ -1118,7 +1297,7 @@
         .searchbar label { display: none; }
         .searchbar-inner { gap: 6px; }
       }
-      #drs > li { scroll-margin-top: 12px; scroll-margin-bottom: calc(var(--bar-h) + 12px); }
+      :is(#drs, #xdr_list) > li { scroll-margin-top: 12px; scroll-margin-bottom: calc(var(--bar-h) + 12px); }
 
       /* 設定: PC は左の列。スマホは下の歯車から開く全画面の設定画面 */
       .settings-head { display: none; }
@@ -1160,7 +1339,7 @@
         .settings-head h2 { margin: 0; font-size: 17px; font-weight: 700; color: #fff; }
         body.settings-open { overflow: hidden; }
       }
-      #drs > li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
+      :is(#drs, #xdr_list) > li.jump-hit { animation: jumpHit 1.6s ease-out; border-radius: 8px; }
       @keyframes jumpHit {
         0%, 35% { background: var(--accent-soft); box-shadow: 0 0 0 3px var(--accent); }
         100% { background: transparent; box-shadow: 0 0 0 3px transparent; }
@@ -1168,7 +1347,7 @@
     </style>
     <div class="searchbar" role="search">
       <div class="searchbar-inner">
-        <label for="eo_search">EO search</label>
+        <label for="eo_search">EO 検索</label>
         <input id="eo_search" class="input" type="text" list="eo_options" autocomplete="off" autocapitalize="characters" spellcheck="false" enterkeyhint="search"
           placeholder="EOを入力してジャンプ (例: F B U' F / (D' L) U R)">
         <span id="eo_search_count" class="search-count" aria-live="polite"></span>
@@ -1255,6 +1434,6 @@
     </div>
   </div>
 </div>
-<script src="script.js?v=20261219c"></script>
+<script src="script.js?v=20261223a"></script>
   </body>
 </html>
