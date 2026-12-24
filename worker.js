@@ -48,6 +48,7 @@ let lastFlush = 0;
 // non-EDH だけを受け持つワーカー(EDH と並列に動かす)では、EDH の結果は送らない
 let onlyXDR = false;
 function post(msg) {
+    if (TOOL_SILENT) return;
     if (onlyXDR && !(msg.type.startsWith("xdr") || msg.type=="end")) return;
     outBuffer.push(msg);
     if (outBuffer.length>=500) {
@@ -101,6 +102,14 @@ function reverse(m) {
              48 49 50
              51 52 53
 */
+// 同じ配列(スクランブル)の逆手順は1回だけ作る
+const REVERSE_CACHE = new WeakMap();
+function reverseOf(moves) {
+    let r = REVERSE_CACHE.get(moves);
+    if (!r) REVERSE_CACHE.set(moves, r = reverse(moves));
+    return r;
+}
+
 class Cube {
     static moveTable = {
         " ": [ 0,  1,  2,  3,  4,  5,  6,  7,  8,   9, 10, 11, 12, 13, 14, 15, 16, 17,  18, 19, 20, 21, 22, 23, 24, 25, 26,  27, 28, 29, 30, 31, 32, 33, 34, 35,  36, 37, 38, 39, 40, 41, 42, 43, 44,  45, 46, 47, 48, 49, 50, 51, 52, 53],
@@ -201,15 +210,45 @@ class Cube {
         this.history = [];
     }
 
-    move(m) {
-        for (let i=0; i<54; i++) {
-            this.tmp[i] = this.C[i];
+    // 手 m で動くステッカーだけの一覧 [行き先...], [元...](面の回転は54枚のうち20枚しか動かない)
+    static moveDiff = new Map();
+    static diffOf(m) {
+        let d = Cube.moveDiff.get(m);
+        if (!d) {
+            const T = Cube.moveTable[m], to = [], from = [];
+            for (let i=0; i<54; i++) if (T[i]!=i) { to.push(i); from.push(T[i]); }
+            Cube.moveDiff.set(m, d = {to: Uint8Array.from(to), from: Uint8Array.from(from)});
         }
-        for (let i=0; i<54; i++) {
-            this.C[i] = this.tmp[Cube.moveTable[m][i]];
-        }
+        return d;
+    }
+    apply(m) {
+        const {to, from} = Cube.diffOf(m), C = this.C, tmp = this.tmp, n = to.length;
+        for (let i=0; i<n; i++) tmp[i] = C[from[i]];
+        for (let i=0; i<n; i++) C[to[i]] = tmp[i];
+    }
 
+    move(m) {
+        this.apply(m);
         this.history.push(m);
+    }
+
+    // 手順 moves を続けて適用する(undo はできない)。スクランブルのように同じ配列を何度も使うものは、
+    // まとめた表を1回だけ作って使い回す
+    static runCache = new WeakMap();
+    run(moves) {
+        if (moves.length<=4) {
+            for (const m of moves) this.apply(m);
+            return this;
+        }
+        let e = Cube.runCache.get(moves);
+        if (!e) Cube.runCache.set(moves, e = {n: 0, len: moves.length, T: null});
+        if (++e.n<3 || e.len!=moves.length) {
+            for (const m of moves) this.apply(m);
+        } else {
+            if (!e.T) e.T = Cube.makeTable(moves);
+            this.moveTable(e.T);
+        }
+        return this;
     }
 
     // 手順を軽量に適用できるテーブルを作成する。
@@ -232,14 +271,7 @@ class Cube {
     }
 
     undo() {
-        const m = reverse(this.history.pop());
-
-        for (let i=0; i<54; i++) {
-            this.tmp[i] = this.C[i];
-        }
-        for (let i=0; i<54; i++) {
-            this.C[i] = this.tmp[Cube.moveTable[m][i]];
-        }
+        this.apply(reverse(this.history.pop()));
     }
 
     toString() {
@@ -977,6 +1009,7 @@ class Cube2 {
     static cornerTable = {};
     static edge1Table = {};
     static edge2Table = {};
+    static permIndex = null;     // 並びの先頭7個を8進数で並べた値 → 番号
 
     static {
         /*
@@ -1024,6 +1057,15 @@ class Cube2 {
             T[m+"'"] = composite([T[m], T[m+"2"]]);
         }
 
+        // 8個の並びの一覧と、先頭7個を8進数で並べた値 → 番号
+        const PERM = new Uint8Array(40320*8), PERM_IDX = new Uint16Array(1<<21);
+        for (let p=0; p<40320; p++) {
+            const P = index2perm8(p);
+            let k = 0;
+            for (let i=0; i<8; i++) { PERM[p*8+i] = P[i]; if (i<7) k = k<<3|P[i]; }
+            PERM_IDX[k] = p;
+        }
+        Cube2.permIndex = PERM_IDX;
         for (let m1 of "FBRLUD") {
             for (let m2 of ["", "2", "'"]) {
                 if (m1!="U" && m1!="D" && m2!="2") {
@@ -1031,35 +1073,27 @@ class Cube2 {
                 }
 
                 const m = m1+m2;
+                if ((m1=="U" || m1=="D") && m2!="") {
+                    // U2 = U U、U' = U U2(表をつなぐだけ)
+                    for (const tbl of [Cube2.cornerTable, Cube2.edge1Table, Cube2.edge2Table]) {
+                        const a = tbl[m1], b = m2=="2" ? tbl[m1] : tbl[m1+"2"];
+                        tbl[m] = a.map(v => b[v]);
+                    }
+                    continue;
+                }
 
-                Cube2.cornerTable[m] = Array(40320);
-                Cube2.edge1Table[m] = Array(40320);
-
+                // 並び p に手 m を当てた並びの番号。コーナー(T の 0〜7)と U/D 層のエッジ(T の 8〜15)
+                const CTm = Cube2.cornerTable[m] = Array(40320), ETm = Cube2.edge1Table[m] = Array(40320);
+                const tc = T[m].slice(0, 8), te = T[m].slice(8, 16).map(v => v-8);
                 for (let p=0; p<40320; p++) {
-                    const CT = index2perm8(p);
-                    const E1T = index2perm8(p);
-                    const C1 = Array(16);
-                    for (let i=0; i<8; i++) {
-                        C1[i] = CT[i];
+                    const o = p*8;
+                    let a = 0, b = 0;
+                    for (let i=0; i<7; i++) {
+                        a = a<<3|PERM[o+tc[i]];
+                        b = b<<3|PERM[o+te[i]];
                     }
-                    for (let i=0; i<8; i++) {
-                        C1[i+8] = E1T[i]+8;
-                    }
-
-                    const C2 = Array(16);
-                    for (let i=0; i<16; i++) {
-                        C2[i] = C1[T[m][i]];
-                    }
-
-                    for (let i=0; i<8; i++) {
-                        CT[i] = C2[i];
-                    }
-                    for (let i=0; i<8; i++) {
-                        E1T[i] = C2[i+8]-8;
-                    }
-
-                    Cube2.cornerTable[m][p] = perm2index8(CT);
-                    Cube2.edge1Table[m][p] = perm2index8(E1T);
+                    CTm[p] = PERM_IDX[a];
+                    ETm[p] = PERM_IDX[b];
                 }
 
                 Cube2.edge2Table[m] = Array(24);
@@ -1205,7 +1239,7 @@ function movesString(x) {
 class EO {
     static id = 0;
 
-    constructor(scramble, axis, normal, inverse) {
+    constructor(scramble, axis, normal, inverse, lite = false) {
         this.id = ""+EO.id;
         EO.id++;
 
@@ -1214,14 +1248,16 @@ class EO {
         this.inverse = [...inverse];
 
         this.moves = normal.length+inverse.length;
-
+        if (!lite) this.measure(scramble);
+    }
+    // 盤面の数値(DRM と bad edge 数の変化)
+    measure(scramble) {
+        const {axis, normal, inverse} = this;
         const cube = new Cube();
         for (let m of reverse(inverse)) {
             cube.move(m);
         }
-        for (let m of scramble) {
-            cube.move(m);
-        }
+        cube.run(scramble);
         for (let m of normal) {
             cube.move(m);
         }
@@ -1242,7 +1278,7 @@ class EO {
             const countAt = (pre, nor) => {
                 const c = new Cube();
                 for (const m of reverse(pre)) c.move(m);
-                for (const m of scramble) c.move(m);
+                c.run(scramble);
                 for (const m of nor) c.move(m);
                 return c.eoBadEdge(axis);
             };
@@ -1292,197 +1328,112 @@ class EO {
     }
 };
 
-const eoTable = new Map();
-{
-    const cube = new Cube();
-
-    eoTable.set(Cube.eoKeyFromString(cube.extractEO("F/B")), 0);
-    let P = [cube.extractEO("F/B")];
-
-    for (let d=1; d<=7; d++) {
-        const P2 = [];
-
-        for (let eo of P) {
-            cube.unextractEO(eo);
-
-            for (let m of [
-                "F", "F2", "F'",
-                "B", "B2", "B'",
-                "R", "R2", "R'",
-                "L", "L2", "L'",
-                "U", "U2", "U'",
-                "D", "D2", "D'",
-            ]) {
-                cube.move(m);
-
-                const eo2 = cube.extractEO("F/B");
-                const k2 = Cube.eoKeyFromString(eo2);
-                if (!eoTable.has(k2)) {
-                    eoTable.set(k2, d);
-                    P2.push(eo2);
-                }
-
-                cube.undo();
-            }
-        }
-
-        P = P2;
+// 12本のエッジの向き(4096通りのうち偶数個の2048通り)から EO までの手数。番号は Cube.extractEOKey と同じ
+const EO_MOVES = ["F", "F2", "F'", "B", "B2", "B'", "R", "R2", "R'", "L", "L2", "L'", "U", "U2", "U'", "D", "D2", "D'"];
+const eoTable = new Uint8Array(4096).fill(255);
+// 手による向きの変化: そろった盤面に手を当てた形(base)と、エッジ1本の反転がどこへ移るか(bit)
+const eoStep = axis => EO_MOVES.map(m => {
+        const one = i => {
+            // エッジ i だけを反転させた盤面(2枚のステッカーを入れ替える)
+            //  (番号は extractEOKey と同じく、その軸に向けて見たときの並び)
+            const c = new Cube(), R = Cube.rot(Cube.EO_ROT[axis]), [a, b] = Cube.EO_EDGES[i].map(v => R[v]);
+            [c.C[a], c.C[b]] = [c.C[b], c.C[a]];
+            c.apply(m);
+            return c.extractEOKey(axis);
+        };
+        const base = (() => { const c = new Cube(); c.apply(m); return c.extractEOKey(axis); })();
+        return {base, bit: Array.from({length: 12}, (_, i) => one(i)^base)};
+    });
+// EO_NEXT[軸][手][いまの向き] = 手のあとの向き(軸は F/B, R/L, U/D の順)
+const EO_AXES = ["F/B", "R/L", "U/D"];
+const EO_NEXT = EO_AXES.map(axis => eoStep(axis).map(({base, bit}) => {
+    const T = new Uint16Array(4096);
+    for (let k=0; k<4096; k++) {
+        let y = base;
+        for (let i=0; i<12; i++) if (k>>i&1) y ^= bit[i];
+        T[k] = y;
     }
-
-    console.log("EO table constructed:", eoTable.size);
+    return T;
+}));
+{
+    const Q = [0];
+    eoTable[0] = 0;
+    for (let h=0; h<Q.length; h++) for (const T of EO_NEXT[0]) {
+        const y = T[Q[h]];
+        if (eoTable[y]==255) { eoTable[y] = eoTable[Q[h]]+1; Q.push(y); }
+    }
+    console.log("EO table constructed:", Q.length);
 }
 
 function searchEO(scramble, maxDepth, niss, maxNum) {
-    const scrambleTable = Cube.makeTable(scramble);
-    const inverseTable = Cube.makeTable(reverse(scramble));
-
-    const cube = new Cube();
-
-    const moves = [
-        "F", "F2", "F'",
-        "B", "B2", "B'",
-        "R", "R2", "R'",
-        "L", "L2", "L'",
-        "U", "U2", "U'",
-        "D", "D2", "D'",
-    ];
-
+    const T54 = {false: Cube.makeTable(scramble), true: Cube.makeTable(reverse(scramble))};
+    const NM = EO_MOVES.length;
+    const allow = EO_MOVES.map(a => EO_MOVES.map(b => moveFollows(b, a)));
+    const isPrime = EO_MOVES.map(m => m[1]=="'"), isPlain = EO_MOVES.map(m => m.length==1);
+    const onAxis = EO_AXES.map(a => EO_MOVES.map(m => m[0]==a[0] || m[0]==a[2]));
+    const [A, B, C] = EO_NEXT;
     const eos = [];
-    const normal = [];
-    const inverse = [];
+    const normal = [], inverse = [];
 
-    function f2(depth, maxDepthN, rev) {
-        if (eos.length>=maxNum) {
-            return;
-        }
-
-        if (depth==maxDepthN) {
-            const first = inverse.length==0 ? "" : inverse[0];
-            const last = normal.length==0 ? "" : normal[normal.length-1];
-
-            for (let axis of ["F/B", "R/L", "U/D"]) {
-                if (eos.length>=maxNum) {
-                    return;
-                }
-                if ((first=="" || first==axis[0]+"'" || first==axis[2]+"'") &&
-                    (last=="" || last==axis[0] || last==axis[2]) &&
-                    cube.eoBadEdge(axis)==0) {
-                    const eo = !rev ?
-                        new EO(scramble, axis, normal, reverse(inverse)) :
-                        new EO(scramble, axis, reverse(inverse), normal);
-                    post({
-                        type: "eo",
-                        eo: eo,
-                    });
-                    eos.push(eo);
-                }
+    // a, b, c = 3軸それぞれから見たエッジの向き。0 ならその軸の EO
+    function f2(left, a, b, c, prev, rev) {
+        if (eos.length>=maxNum) return;
+        if (left==0) {
+            const first = inverse.length==0 ? -1 : inverse[0], last = normal.length==0 ? -1 : normal[normal.length-1];
+            for (let x=0; x<3; x++) {
+                if (eos.length>=maxNum) return;
+                // 最後の quarter turn の向きは1つに決める(F で EO なら F' でも EO)
+                if ((x==0 ? a : x==1 ? b : c)!=0 ||
+                    first>=0 && !(onAxis[x][first] && isPrime[first]) || last>=0 && !(onAxis[x][last] && isPlain[last])) continue;
+                const N = normal.map(i => EO_MOVES[i]), I = reverse(inverse.map(i => EO_MOVES[i]));
+                const eo = !rev ? new EO(scramble, EO_AXES[x], N, I) : new EO(scramble, EO_AXES[x], I, N);
+                post({type: "eo", eo});
+                eos.push(eo);
             }
             return;
         }
-
-        let h = 7;
-        for (let axis of ["F/B", "R/L", "U/D"]) {
-            h = Math.min(h, eoTable.get(cube.extractEOKey(axis)))
-        }
-        if (depth+h>maxDepthN) {
-            return;
-        }
-
-        for (let m of moves) {
-            if (normal.length>0) {
-                const last = normal[normal.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-
-            cube.move(m);
+        if (eoTable[a]>left && eoTable[b]>left && eoTable[c]>left) return;
+        for (let m=0; m<NM; m++) {
+            if (prev>=0 && !allow[prev][m]) continue;
             normal.push(m);
-
-            f2(depth+1, maxDepthN, rev);
-
-            cube.undo();
+            f2(left-1, A[m][a], B[m][b], C[m][c], m, rev);
             normal.pop();
         }
     }
-
-    function f1(depth, maxDepthN, maxDepthI, rev) {
-        if (eos.length>=maxNum) {
+    // 反対側の手を先に並べ、スクランブル(または逆スクランブル)に続ける
+    function f1(left, depthN, rev, cube) {
+        if (eos.length>=maxNum) return;
+        if (left==0) {
+            const c = new Cube(), T = T54[rev], S = cube.C;
+            for (let i=0; i<54; i++) c.C[i] = S[T[i]];
+            f2(depthN, c.extractEOKey("F/B"), c.extractEOKey("R/L"), c.extractEOKey("U/D"), -1, rev);
             return;
         }
-
-        if (depth==maxDepthI) {
-            if (!rev) {
-                cube.moveTable(scrambleTable);
-            } else {
-                cube.moveTable(inverseTable);
-            }
-
-            f2(0, maxDepthN, rev)
-
-            if (!rev) {
-                cube.moveTable(inverseTable);
-            } else {
-                cube.moveTable(scrambleTable);
-            }
-            return;
-        }
-
-        for (let m of moves) {
-            if (inverse.length>0) {
-                const last = inverse[inverse.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-
-            cube.move(m);
+        for (let m=0; m<NM; m++) {
+            if (inverse.length>0 && !allow[inverse[inverse.length-1]][m]) continue;
+            cube.move(EO_MOVES[m]);
             inverse.push(m);
-
-            f1(depth+1, maxDepthN, maxDepthI, rev);
-
+            f1(left-1, depthN, rev, cube);
             cube.undo();
             inverse.pop();
         }
     }
 
-    for (let depth=0; depth<=maxDepth; depth++) {
-        if (eos.length>=maxNum) {
-            break;
-        }
-        post({
-            type: "eo_depth",
-            depth: depth,
-        });
+    for (let depth=0; depth<=maxDepth && eos.length<maxNum; depth++) {
+        post({type: "eo_depth", depth});
         for (let depthI=0; depthI<=depth; depthI++) {
             const depthN = depth-depthI;
-            if (niss=="never" && depthI>0 ||
-                niss=="before" && depthN>0 && depthI>0) {
-                continue;
-            }
-
-            // ヒューリスティックを有効に使うため、inverseのほうが手数が多ければ、逆向きに探索。
-            if (depthN>=depthI) {
-                f1(0, depthN, depthI, false);
-            } else {
-                f1(0, depthI, depthN, true);
-            }
+            if (niss=="never" && depthI>0 || niss=="before" && depthN>0 && depthI>0) continue;
+            f1(Math.min(depthN, depthI), Math.max(depthN, depthI), depthN<depthI, new Cube());
         }
     }
-
     return eos;
 }
 
 class RZP {
     static id = 0;
 
-    constructor(scramble, eo, axis, normal, inverse, skip) {
+    constructor(scramble, eo, axis, normal, inverse, skip, lite = false) {
         this.id = ""+RZP.id;
         RZP.id++;
 
@@ -1502,6 +1453,11 @@ class RZP {
             this.moves--;
         }
 
+        if (!lite) this.measure(scramble);
+    }
+    // 盤面の数値(DRM・ARM・ペアの数)
+    measure(scramble) {
+        const {eo, axis, normal, inverse} = this;
         // normal側の状態: (inverse側の手を逆にして先に回す) -> スクランブル -> normal側の手
         const sequence = [
             ...reverse(inverse),
@@ -1511,14 +1467,14 @@ class RZP {
             ...normal,
         ];
         const cube = new Cube();
-        for (let m of sequence) {
-            cube.move(m);
-        }
+        for (const m of sequence.slice(0, inverse.length+eo.inverse.length)) cube.apply(m);
+        cube.run(scramble);
+        for (const m of sequence.slice(inverse.length+eo.inverse.length+scramble.length)) cube.apply(m);
         // inverse側の状態: 上の手順全体を逆にしたもの(逆スクランブル + 括弧内の手)
         const cubeInverse = new Cube();
-        for (let m of reverse(sequence)) {
-            cubeInverse.move(m);
-        }
+        for (const m of reverse([...eo.normal, ...normal])) cubeInverse.apply(m);
+        cubeInverse.run(reverseOf(scramble));
+        for (const m of [...eo.inverse, ...inverse]) cubeInverse.apply(m);
 
         this.DRm = `${cube.drBadEdge(axis)}e${cube.drBadCorner(axis)}c`;
         this.ARmNormal = `${cube.arBadEdge(eo.axis, axis)}e${cube.arBadCorner(eo.axis, axis)}c`;
@@ -1854,287 +1810,123 @@ function applyProbFilter(rzp, probFilter) {
     return rzp.probFilterSides.length>0;
 }
 
-function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], probFilter = null) {
-    const scrambleTable = Cube.makeTable(scramble);
-    const inverseTable = Cube.makeTable(reverse(scramble));
-
+// RZP として残す DRM(標準 4e4c・2e3c・2e4c と、選んだ Special RZP)
+function rzpDRMSet(types) {
+    const set = new Set(["0e0c", "4e4c", "2e3c", "2e4c"]);
+    for (const t of types) set.add(t.split("_")[0]);
+    return set;
+}
+function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], probFilter = null, lite = false) {
+    const X = xdCoords(), {NC, twMove, cbMove, readTw, readCb} = X;
+    const T54 = {false: Cube.makeTable(scramble), true: Cube.makeTable(reverse(scramble))};
+    const okDRM = rzpDRMSet(specialRZPTypes);
     const eoDepth = [];
-    for (let d=0; d<=maxDepth; d++) {
-        eoDepth[d] = [];
+    for (let d=0; d<=maxDepth; d++) eoDepth[d] = [];
+    for (const eo of eos) {
+        const d = eo.normal.length+eo.inverse.length;
+        if (d<=maxDepth) eoDepth[d].push(eo);
     }
-    for (let eo of eos) {
-        eoDepth[eo.normal.length+eo.inverse.length].push(eo);
+    const axisCands = {"F/B": ["U/D", "R/L"], "R/L": ["F/B", "U/D"], "U/D": ["R/L", "F/B"]};
+    // EO 軸ごとの準備。DR 軸の候補2つと、それぞれの「最後の軸」(RZP はこの軸の quarter turn で終わる)
+    const frames = {};
+    for (const e of XD_AXES) {
+        const names = EO_KEEP_MOVES[e], drs = axisCands[e], lasts = drs.map(a => XD_AXES.find(x => x!=a && x!=e));
+        const on = (m, a) => m[0]==a[0] || m[0]==a[2];
+        frames[e] = {
+            names, drs, mi: names.map(m => XD_MOVES.indexOf(m)),
+            allow: names.map(a => names.map(b => moveFollows(b, a))),
+            end: names.map(m => m.length==1 && lasts.some(a => on(m, a))),
+            okLast: lasts.map(a => m => on(m, a) && m.length==1), okFirst: lasts.map(a => m => on(m, a) && m[1]=="'"),
+            // DRM: コーナーは番号から、エッジは「DR 軸の中層にない中層エッジ」1本につき2つ
+            bc: drs.map(a => xdBadCorners(a)), mask: drs.map(a => XD_SLICE_POS[a].reduce((x, i) => x|1<<i, 0)),
+        };
     }
-
-    const moveCands = {
-        "F/B": [
-            "F2",
-            "B2",
-            "R", "R2", "R'",
-            "L", "L2", "L'",
-            "U", "U2", "U'",
-            "D", "D2", "D'",
-        ],
-        "R/L": [
-            "F", "F2", "F'",
-            "B", "B2", "B'",
-            "R2",
-            "L2",
-            "U", "U2", "U'",
-            "D", "D2", "D'",
-        ],
-        "U/D": [
-            "F", "F2", "F'",
-            "B", "B2", "B'",
-            "R", "R2", "R'",
-            "L", "L2", "L'",
-            "U2",
-            "D2",
-        ],
-    };
-    const axisCands = {
-        "F/B": ["U/D", "R/L"],
-        "R/L": ["F/B", "U/D"],
-        "U/D": ["R/L", "F/B"],
-    };
-
-    const cube = new Cube();
-
     const rzps = [];
-    const normal = [];
-    const inverse = [];
+    const normal = [], inverse = [];
+    let F = null, eo = null, rev = false;
 
-    function f2(depth, maxDepthN, rev, eo) {
-        if (rzps.length>=maxNum) {
-            return;
+    function leaf(t0, b0, t1, b1) {
+        for (let k=0; k<2 && rzps.length<maxNum; k++) {
+            if (inverse.length>0 && !F.okFirst[k](inverse[0]) || normal.length>0 && !F.okLast[k](normal[normal.length-1])) continue;
+            const drm = 2*(4-popcount12(X.cbList[k==0 ? b0 : b1]&F.mask[k]))+"e"+F.bc[k][k==0 ? t0 : t1]+"c";
+            if (!okDRM.has(drm)) continue;
+            const rzp = !rev ? new RZP(scramble, eo, F.drs[k], normal, reverse(inverse), false, lite)
+                : new RZP(scramble, eo, F.drs[k], reverse(inverse), normal, false, lite);
+            if (lite) {
+                if (probFilter) rzp.measure(scramble); else rzp.DRm = drm;
+            }
+            if (applyProbFilter(rzp, probFilter)) {
+                rzps.push(rzp);
+                post({type: "rzp", rzp});
+            }
         }
-
-        if (depth==maxDepthN) {
-            for (let axis of axisCands[eo.axis]) {
-                if (rzps.length>=maxNum) {
-                    return;
-                }
-
-                const first = inverse.length==0?"":inverse[0];
-                const last = normal.length==0?"":normal[normal.length-1];
-
-                const cands = {
-                    "U/D": 0,
-                    "F/B": 0,
-                    "R/L": 0,
-                };
-                delete cands[eo.axis];
-                delete cands[axis];
-                let cand;
-                for (let c in cands) {
-                    cand = c;
-                }
-                if (!((first=="" || first==cand[0]+"'" || first==cand[2]+"'") &&
-                      (last=="" || last==cand[0] || last==cand[2]))) {
-                    continue;
-                }
-                const be = cube.drBadEdge(axis), bc = cube.drBadCorner(axis);
-                if ((be==0 && bc==0 ||
-                     be==4 && bc==4 ||
-                     be==2 && bc==3 ||
-                     be==2 && bc==4 ||
-                     specialRZPTypes.includes("6e4c") && be==6 && bc==4 ||
-                     specialRZPTypes.includes("8e7c") && be==8 && bc==7 ||
-                     specialRZPTypes.includes("8e8c") && be==8 && bc==8 ||
-                     specialRZPTypes.includes("4e7c") && be==4 && bc==7 ||
-                     specialRZPTypes.includes("6e3c") && be==6 && bc==3 ||
-                     (specialRZPTypes.includes("4e5c_1") || specialRZPTypes.includes("4e5c_2") ||
-                      specialRZPTypes.includes("4e5c_3") || specialRZPTypes.includes("4e5c_4")) &&
-                     be==4 && bc==5 ||
-                     (specialRZPTypes.includes("4e6c_1") || specialRZPTypes.includes("4e6c_2")) &&
-                     be==4 && bc==6 ||
-                     specialRZPTypes.some(t => t.startsWith("4e3c_")) &&
-                     be==4 && bc==3)) {
-                        const rzp = !rev ?
-                            new RZP(scramble, eo, axis, normal, reverse(inverse), false) :
-                            new RZP(scramble, eo, axis, reverse(inverse), normal, false);
-                        if (applyProbFilter(rzp, probFilter)) {
-                            rzps.push(rzp);
-                            post({
-                                type: "rzp",
-                                rzp: rzp,
-                            });
-                        }
-                }
-            }
-            return;
-        }
-
-        for (let m of moveCands[eo.axis]) {
-            if (normal.length>0) {
-                const last = normal[normal.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-            if (normal.length==0 && m[0]==eo.lastMove()[0]) {
-                continue;
-            }
-
-            cube.move(m);
-            normal.push(m);
-
-            f2(depth+1, maxDepthN, rev, eo);
-
-            cube.undo();
+    }
+    function f2(left, t0, b0, t1, b1, prev) {
+        if (rzps.length>=maxNum) return;
+        if (left==0) { leaf(t0, b0, t1, b1); return; }
+        const {names, mi, allow, end} = F;
+        // 最初の手: 前の段の最後の手と同じ面は回さない(その形は始点の half turn で表す)。rev のときは inverse 側の手を見る
+        const ban = (rev ? eo.firstMove() : eo.lastMove())[0];
+        for (let k=0; k<names.length; k++) {
+            if (left==1 && !end[k]) continue;
+            if (prev>=0 ? !allow[prev][k] : normal.length>0 ? !moveFollows(names[k], normal[normal.length-1]) : names[k][0]==ban) continue;
+            const m = mi[k];
+            normal.push(names[k]);
+            f2(left-1, twMove[t0*18+m], cbMove[b0*18+m], twMove[t1*18+m], cbMove[b1*18+m], k);
             normal.pop();
         }
     }
-
-    function f1(depth, maxDepthN, maxDepthI, rev, eo) {
-        if (rzps.length>=maxNum) {
-            return;
+    function go(depthN, side) {
+        const adjI = rev ? eo.lastMove() : eo.firstMove();       // inverse(先に回す側)がつながる手
+        if (inverse.length>0 && inverse[inverse.length-1][0]==adjI[0]) return;
+        for (let revI=0; revI<2; revI++) for (let revN=0; revN<2; revN++) {
+            if (revI && eo.inverse.length==0 || revN && eo.normal.length==0) continue;
+            const mI = revI ? eo.firstMove()[0]+"2" : "", mN = revN ? eo.lastMove()[0]+"2" : "";
+            const mi = rev ? mN : mI, mn = rev ? mI : mN;
+            // 盤面 = 先に回す側の手 → 前の手の half turn → EO の反対側の逆手順 → スクランブル → EO → half turn
+            const c = new Cube();
+            if (side) c.C = side.C.slice();
+            if (mi) c.apply(mi);
+            for (const m of reverse(rev ? eo.normal : eo.inverse)) c.apply(m);
+            c.moveTable(T54[rev]);
+            for (const m of (rev ? eo.inverse : eo.normal)) c.apply(m);
+            if (mn) c.apply(mn);
+            if (mi) inverse.push(mi);
+            if (mn) normal.push(mn);
+            const [a0, a1] = F.drs;
+            f2(depthN, readTw(c.C, a0), readCb(c.C, a0), readTw(c.C, a1), readCb(c.C, a1), -1);
+            if (mi) inverse.pop();
+            if (mn) normal.pop();
         }
-
-        if (depth==maxDepthI) {
-            if (inverse.length>0 && inverse[inverse.length-1][0]==eo.firstMove()[0]) {
-                return;
-            }
-
-            for (let revI=0; revI<2; revI++) {
-                if (revI==1 && eo.inverse.length==0) {
-                    continue;
-                }
-                for (let revN=0; revN<2; revN++) {
-                    if (revN==1 && eo.normal.length==0) {
-                        continue;
-                    }
-
-                    if (!rev) {
-                        if (revI==1) {
-                            const m = eo.inverse[eo.inverse.length-1][0]+"2";
-                            cube.move(m);
-                            inverse.push(m);
-                        }
-                        for (let m of reverse(eo.inverse)) {
-                            cube.move(m);
-                        }
-                        cube.moveTable(scrambleTable);
-                        for (let m of eo.normal) {
-                            cube.move(m);
-                        }
-                        if (revN==1) {
-                            const m = eo.normal[eo.normal.length-1][0]+"2";
-                            cube.move(m);
-                            normal.push(m);
-                        }
-                    } else {
-                        if (revN==1) {
-                            const m = eo.normal[eo.normal.length-1][0]+"2";
-                            cube.move(m);
-                            inverse.push(m);
-                        }
-                        for (let m of reverse(eo.normal)) {
-                            cube.move(m);
-                        }
-                        cube.moveTable(inverseTable);
-                        for (let m of eo.inverse) {
-                            cube.move(m);
-                        }
-                        if (revI==1) {
-                            const m = eo.inverse[eo.inverse.length-1][0]+"2";
-                            cube.move(m);
-                            normal.push(m);
-                        }
-                    }
-
-                    f2(0, maxDepthN, rev, eo);
-
-                    if (!rev) {
-                        if (revN==1) {
-                            cube.undo();
-                            normal.pop();
-                        }
-                        for (let m of eo.normal) {
-                            cube.undo();
-                        }
-                        cube.moveTable(inverseTable);
-                        for (let m of reverse(eo.inverse)) {
-                            cube.undo(m);
-                        }
-                        if (revI==1) {
-                            cube.undo();
-                            inverse.pop();
-                        }
-                    } else {
-                        if (revI==1) {
-                            cube.undo();
-                            normal.pop();
-                        }
-                        for (let m of eo.inverse) {
-                            cube.undo();
-                        }
-                        cube.moveTable(scrambleTable);
-                        for (let m of reverse(eo.normal)) {
-                            cube.undo();
-                        }
-                        if (revN==1) {
-                            cube.undo();
-                            inverse.pop();
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        for (let m of moveCands[eo.axis]) {
-            if (inverse.length>0) {
-                const last = inverse[inverse.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-
-            cube.move(m);
+    }
+    function f1(left, depthN, side) {
+        if (rzps.length>=maxNum) return;
+        if (left==0) { go(depthN, side); return; }
+        for (const m of F.names) {
+            if (inverse.length>0 && !moveFollows(m, inverse[inverse.length-1])) continue;
+            side.move(m);
             inverse.push(m);
-
-            f1(depth+1, maxDepthN, maxDepthI, rev, eo);
-
-            cube.undo();
+            f1(left-1, depthN, side);
             inverse.pop();
+            side.undo();
         }
     }
 
-    for (let depth=0; depth<=maxDepth; depth++) {
-        if (rzps.length>=maxNum) {
-            break;
-        }
-        post({
-            type: "rzp_depth",
-            depth: depth,
-        });
+    for (let depth=0; depth<=maxDepth && rzps.length<maxNum; depth++) {
+        post({type: "rzp_depth", depth});
         for (let d=0; d<=depth; d++) {
-            for (let eo of eoDepth[d]) {
-                const eoDepth = eo.normal.length+eo.inverse.length;
-                for (let depthI=0; depthI<=depth-eoDepth; depthI++) {
-                    const depthN = depth-eoDepth-depthI;
-                    if (niss=="never" && depthI>0 ||
-                        niss=="before" && depthN>0 && depthI>0) {
-                        continue;
-                    }
-
-                    if (depthN>=depthI) {
-                        f1(0, depthN, depthI, false, eo);
-                    } else {
-                        f1(0, depthI, depthN, true, eo);
-                    }
+            for (eo of eoDepth[d]) {
+                F = frames[eo.axis];
+                for (let depthI=0; depthI<=depth-d; depthI++) {
+                    const depthN = depth-d-depthI;
+                    if (niss=="never" && depthI>0 || niss=="before" && depthN>0 && depthI>0) continue;
+                    rev = depthN<depthI;
+                    const i = Math.min(depthN, depthI), n = Math.max(depthN, depthI);
+                    if (i==0) go(n, null); else f1(i, n, new Cube());
                 }
             }
         }
     }
-
     return rzps;
 }
 
@@ -2319,10 +2111,100 @@ function emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter) {
     post({type: "dr", dr});
     if (finish) {
         post({type: "finish", finish});
-        if (deepList) deepList.push(finish);
+        if (finishLog) finishLog.push(finish);
     }
     else post({type: "finish_fail", finish: `> ${maxFinishDepth}`, dr});
     return true;
+}
+
+// ===== 広域探索 =====
+//  件数の上限を外し、RZP と DR を設定より深くまで全部調べる。finish は「いまの最短 + WIDE_GAP 手」に収まる深さだけを見る
+//  (DR が長いほど残りの手数は少なく、ほとんどは距離表を1回引くだけで済む)。
+//  最短と同じか1手差のものだけを画面に出し、2手差までのものは、インサート探索で短くなったときに出す。
+const WIDE_GAP = 2, WIDE_SHOW = 1, WIDE_MAX_SHOW = 100;
+// 何手深くするか(EO, RZP, DR の設定に足す手数)と時間の上限。「広め」は標準を終えてから、RZP をもう1手深くする
+const WIDE_LEVELS = {1: {steps: [2], time: 10000}, 2: {steps: [2, 3], time: 30000}};
+const WIDE_EO = 1, WIDE_DR = 2, WIDE_CHUNK = {2: 100, 3: 16};     // 1回に扱う EO の数(深くするほど RZP が増えるので少なく)
+const routeText = x => x.eo ? routeText(x.eo)+"/"+x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ")
+    : x.rzp ? routeText(x.rzp)+"/("+x.inverse.join(" ")+")"+x.normal.join(" ")
+    : x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ");
+function wideSearch(scramble, data, known, level) {
+    const {steps, time} = WIDE_LEVELS[level], deadline = Date.now()+time;
+    const silent = f => { TOOL_SILENT = true; try { return f(); } finally { TOOL_SILENT = false; } };
+    const eos = silent(() => searchEO(scramble, data.EOMaxDepth+WIDE_EO, data.EONiss, Infinity)).map(e => {
+        // 画面にある EO / RZP は、その番号のものを使う
+        const k = routeText(e), old = known.eo.get(k);
+        if (!old) known.eo.set(k, e);
+        return old || e;
+    });
+    // 今回の段で新しく増える RZP(前の段より深いもの)だけを返す
+    const rzpsOf = (list, d0, d1) => {
+        const all = data.RZPUse
+            ? silent(() => searchRZP(scramble, list, d1, data.RZPNiss, Infinity, data.SpecialRZPTypes, data.ProbFilter, true))
+            : list.flatMap(eo => XD_AXES.filter(a => a!=eo.axis).map(a => new RZP(scramble, eo, a, [], [], true)).filter(r => applyProbFilter(r, data.ProbFilter)));
+        return all.filter(r => r.normal.length+r.inverse.length+r.eo.normal.length+r.eo.inverse.length>d0).map(r => known.rzp.get(routeText(r)) || r);
+    };
+    let best = Infinity;
+    for (const f of known.finishes) if (f.stages) best = Math.min(best, routeMoveTotals(f, f.dr).fin);
+    let checked = 0;
+    const news = [];
+    const seen = new Set(known.finishes.map(f => routeText(f.dr)));
+    const found = dr => {
+        checked++;
+        const pre = dr.moves+dr.rzp.moves+dr.rzp.eo.moves;
+        // finish の前後の打ち消しで減る分(2手まで)を見込む
+        const limit = Math.min(data.finishMaxDepth, best+WIDE_GAP-pre);
+        if (limit<0) return;
+        if (finishStarts(scramble, dr).every(st => finishDistLB(st.C, st.E1, st.E2)>limit)) return;
+        const key = routeText(dr);
+        if (seen.has(key)) return;
+        seen.add(key);
+        const finish = searchFinish(scramble, dr, limit);
+        if (!finish) return;
+        dr.measure(scramble);
+        if (data.DRCases && !data.DRCases.includes(dr.htrSubset)) return;
+        finish.stages = analyzeFinish(scramble, dr, finish.normal);
+        const fn = finish.normal;
+        finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
+        finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+        if (!passMoveFilter(finish, dr, data.MoveFilter)) return;
+        const t = routeMoveTotals(finish, dr).fin;
+        if (t<best) best = t;
+        finish.hidden = true;
+        news.push({finish, t});
+        // 最短が更新されて見込みのなくなったものは捨てる
+        if (news.length>=4000) { const keep = news.filter(x => x.t<=best+WIDE_GAP); news.length = 0; news.push(...(keep.length<3000 ? keep : keep.sort((a, b) => a.t-b.t).slice(0, 3000))); }
+    };
+    // EO を小分けにして、使い終わった RZP を残さない(メモリを抑える)
+    let d0 = -1;
+    for (const step of (data.RZPUse ? steps : steps.slice(0, 1))) {
+        const d1 = data.RZPMaxDepth+step;
+        const chunk = WIDE_CHUNK[step];
+        for (let i=0; i<eos.length && Date.now()<deadline; i+=chunk) {
+            const rzps = rzpsOf(eos.slice(i, i+chunk), d0, d1);
+            searchDR(scramble, rzps, data.DRMaxDepth+WIDE_DR, data.DRNiss, Infinity, data.finishMaxDepth, data.RestrictTriggerForm, null, null, {found, deadline});
+        }
+        d0 = d1;
+    }
+    // 最後に決まった最短をもとに、短い順に画面へ出す
+    news.sort((a, b) => a.t-b.t);
+    let shown = 0;
+    for (const {finish, t} of news) {
+        if (t>best+WIDE_GAP) break;
+        if (t<=best+WIDE_SHOW && shown<WIDE_MAX_SHOW) { showRoute(scramble, finish, known); shown++; }
+        known.finishes.push(finish);
+    }
+    return {checked, shown, hidden: known.finishes.filter(f => f.hidden).length, timedOut: Date.now()>=deadline};
+}
+// ルートを画面に出す。EO・RZP がまだなければ先に出す
+function showRoute(scramble, finish, known) {
+    const dr = finish.dr, rzp = dr.rzp, eo = rzp.eo;
+    if (!known.shown.has(eo.id)) { known.shown.add(eo.id); post({type: "eo", eo, wide: true}); }
+    if (rzp.ARmNormal===undefined) rzp.measure(scramble);
+    if (!known.shown.has("r"+rzp.id)) { known.shown.add("r"+rzp.id); post({type: "rzp", rzp}); }
+    post({type: "dr", dr});
+    post({type: "finish", finish});
+    finish.hidden = false;
 }
 
 // AR → DR: AR の側で、a 軸 DR の手(a の quarter turn と half turn)だけで DR にする。
@@ -2387,7 +2269,7 @@ function searchARDR(scramble, ars, maxDepth, maxNum, maxFinishDepth, drCases, mo
 class DR {
     static id = 0;
 
-    constructor(scramble, rzp, normal, inverse) {
+    constructor(scramble, rzp, normal, inverse, lite = false) {
         this.id = ""+DR.id;
         DR.id++;
 
@@ -2404,6 +2286,11 @@ class DR {
             this.moves--;
         }
 
+        if (!lite) this.measure(scramble);
+    }
+    // 盤面の数値(HTRM と HTR subset)
+    measure(scramble) {
+        const {rzp, normal, inverse} = this;
         const cube = new Cube();
         for (let m of reverse(inverse)) {
             cube.move(m);
@@ -2414,9 +2301,7 @@ class DR {
         for (let m of reverse(rzp.eo.inverse)) {
             cube.move(m);
         }
-        for (let m of scramble) {
-            cube.move(m);
-        }
+        cube.run(scramble);
         for (let m of rzp.eo.normal) {
             cube.move(m);
         }
@@ -2463,47 +2348,6 @@ class DR {
         return this.inverse.length+this.rzp.inverseLength();
     }
 };
-
-const drTableMax = 5;
-const drTable = new Map();
-{
-    const cube = new Cube();
-
-    drTable.set(Cube.drKeyFromString(cube.extractDR("F/B", "U/D")), 0);
-    let P = [cube.extractDR("F/B", "U/D")];
-
-    for (let d=1; d<=drTableMax; d++) {
-        const P2 = [];
-
-        for (let dr of P) {
-            cube.unextractDR(dr);
-
-            for (let m of [
-                "F2",
-                "B2",
-                "R", "R2", "R'",
-                "L", "L2", "L'",
-                "U", "U2", "U'",
-                "D", "D2", "D'",
-            ]) {
-                cube.move(m);
-
-                const dr2 = cube.extractDR("F/B", "U/D");
-                const k2 = Cube.drKeyFromString(dr2);
-                if (!drTable.has(k2)) {
-                    drTable.set(k2, d);
-                    P2.push(dr2);
-                }
-
-                cube.undo();
-            }
-        }
-
-        P = P2;
-    }
-
-    console.log("DR table constructed:", drTable.size);
-}
 
 function getTriggerSpec(rzpDRm) {
     if (rzpDRm == "0e0c") return { n: 0 };
@@ -2553,361 +2397,228 @@ function checkTriggerWindow(win, spec, isValidTrig, isLastAxisQT, classifyMiddle
     return spec.sameAxis ? T1[0] == T2[0] : T1[0] != T2[0];
 }
 
-function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restrictTriggerForm = false, drCases = null, moveFilter = null) {
-    const scrambleTable = Cube.makeTable(scramble);
-    const inverseTable = Cube.makeTable(reverse(scramble));
+// ----- EO を保つ手だけで DR までの正確な手数 -----
+// EO 軸を F/B、DR 軸を U/D に向けた座標(コーナーの向き × 中層のエッジの位置)で、全108万通りの距離を持つ。
+// 正確な距離なので、DR に届かない枝には一度も入らない。
+let DR_EXACT = null;
+function drExact() {
+    if (DR_EXACT) return DR_EXACT;
+    const X = xdCoords(), {NT, NC, twMove, cbMove} = X;
+    const dist = new Uint8Array(NT*NC).fill(255), Q = new Int32Array(NT*NC);
+    const ms = XD_MOVES.map((m, i) => i).filter(i => !("FB".includes(XD_MOVES[i][0]) && XD_MOVES[i][1]!="2"));
+    let head = 0, tail = 1;
+    Q[0] = X.twT["U/D"]*NC+X.cbT["U/D"];
+    dist[Q[0]] = 0;
+    while (head<tail) {
+        const x = Q[head++], t = x/NC|0, b = x%NC, d = dist[x]+1;
+        for (const mi of ms) {
+            const y = twMove[t*18+mi]*NC+cbMove[b*18+mi];
+            if (dist[y]==255) { dist[y] = d; Q[tail++] = y; }
+        }
+    }
+    // 面の名前の付け替え: (EO 軸, DR 軸) → F/B, U/D
+    const gx = {U: "F", F: "D", D: "B", B: "U", R: "R", L: "L"}, gy = {F: "L", L: "B", B: "R", R: "F", U: "U", D: "D"};
+    const maps = {}, Q2 = [{U: "U", D: "D", F: "F", B: "B", R: "R", L: "L"}];
+    const seen = new Set();
+    while (Q2.length) {
+        const m = Q2.shift(), k = "UDFBRL".split("").map(f => m[f]).join("");
+        if (seen.has(k)) continue;
+        seen.add(k);
+        for (const eo of XD_AXES) for (const dr of XD_AXES) {
+            if (eo!=dr && "FB".includes(m[eo[0]]) && "UD".includes(m[dr[0]]) && !maps[eo+dr]) maps[eo+dr] = m;
+        }
+        for (const g of [gx, gy]) Q2.push(Object.fromEntries(Object.entries(m).map(([f, v]) => [f, g[v]])));
+    }
+    DR_EXACT = {dist, maps, X, frames: new Map()};
+    return DR_EXACT;
+}
+const EO_KEEP_MOVES = {
+    "F/B": ["F2", "B2", "R", "R2", "R'", "L", "L2", "L'", "U", "U2", "U'", "D", "D2", "D'"],
+    "R/L": ["F", "F2", "F'", "B", "B2", "B'", "R2", "L2", "U", "U2", "U'", "D", "D2", "D'"],
+    "U/D": ["F", "F2", "F'", "B", "B2", "B'", "R", "R2", "R'", "L", "L2", "L'", "U2", "D2"],
+};
+// 続けて回してよいか(同じ面は続けない、向かい合う面は決まった順だけ)
+const moveFollows = (m, last) => !(m[0]==last[0] || m[0]=="F" && last[0]=="B" || m[0]=="R" && last[0]=="L" || m[0]=="U" && last[0]=="D");
 
+function searchDR(scramble, rzps, maxDepth, niss, maxNum, maxFinishDepth, restrictTriggerForm = false, drCases = null, moveFilter = null, scan = null) {
+    const E = drExact(), {NC, twMove, cbMove, readTw, readCb} = E.X, dist = E.dist;
     const rzpDepth = [];
-    for (let d=0; d<=maxDepth; d++) {
-        rzpDepth[d] = [];
+    for (let d=0; d<=maxDepth; d++) rzpDepth[d] = [];
+    for (const rzp of rzps) {
+        const d = rzp.moves+rzp.eo.moves;
+        if (d<=maxDepth) rzpDepth[d].push(rzp);
     }
-    for (let rzp of rzps) {
-        rzpDepth[rzp.moves+rzp.eo.moves].push(rzp);
-    }
-
-    const moveCands = {
-        "F/B": [
-            "F2",
-            "B2",
-            "R", "R2", "R'",
-            "L", "L2", "L'",
-            "U", "U2", "U'",
-            "D", "D2", "D'",
-        ],
-        "R/L": [
-            "F", "F2", "F'",
-            "B", "B2", "B'",
-            "R2",
-            "L2",
-            "U", "U2", "U'",
-            "D", "D2", "D'",
-        ],
-        "U/D": [
-            "F", "F2", "F'",
-            "B", "B2", "B'",
-            "R", "R2", "R'",
-            "L", "L2", "L'",
-            "U2",
-            "D2",
-        ],
+    // (EO 軸, DR 軸) ごとの準備: 面の付け替え、スクランブル、手の一覧
+    const frames = {};
+    const frameOf = rzp => {
+        const k = rzp.eo.axis+rzp.axis;
+        if (frames[k]) return frames[k];
+        const map = E.maps[k], fx = m => map[m[0]]+m.slice(1);
+        const names = EO_KEEP_MOVES[rzp.eo.axis];
+        const last = XD_AXES.find(a => a!=rzp.eo.axis && a!=rzp.axis);
+        return frames[k] = {
+            fx, names, last,
+            scr: scramble.map(fx), inv: reverse(scramble).map(fx),
+            idx: Object.fromEntries(XD_MOVES.map(m => [m, XD_MOVES.indexOf(fx(m))])),
+            stepS: xdPermStep(Cube.makeTable(scramble.map(fx))), stepI: xdPermStep(Cube.makeTable(reverse(scramble).map(fx))),
+            mi: names.map(m => XD_MOVES.indexOf(fx(m))),
+            lastQT: names.map(m => (m[0]==last[0] || m[0]==last[2]) && m[1]!="2"),
+            allow: names.map(a => names.map(b => moveFollows(b, a))),
+        };
     };
 
-    const cube = new Cube();
-
     let num = 0;
-    const normal = [];
-    const inverse = [];
+    const normal = [], inverse = [];
+    let F = null, rzp = null, rev = false, spec = null;
 
-    function f2(depth, maxDepthN, rev, rzp) {
-        if (num>=maxNum) {
-            return;
-        }
-
-        if (depth==maxDepthN) {
-            if (num>=maxNum) {
+    // DR になった手順(normal / inverse)を調べて送る
+    function leaf() {
+        const lastAxis = F.last;
+        let ok;
+        if (restrictTriggerForm) {
+            // T1, T2 は向き(primeの有無)を問わず、lastAxis のクォーターターンなら許可する。
+            const isLastAxisQT = m => (m[0]==lastAxis[0] || m[0]==lastAxis[2]) && m[m.length-1]!="2";
+            // 中間手を "dr-qt" / "dr-ht" / "eo-qt" / "eo-ht" に分類。lastAxis の手は null(対象外)。
+            const classify = m => {
+                const half = m[m.length-1]=="2";
+                if (m[0]==rzp.axis[0] || m[0]==rzp.axis[2]) return half ? "dr-ht" : "dr-qt";
+                if (m[0]==rzp.eo.axis[0] || m[0]==rzp.eo.axis[2]) return half ? "eo-ht" : "eo-qt";
+                return null;
+            };
+            const n = spec.n;
+            let win, pre;
+            if (inverse.length==0) {
+                win = n>0 ? normal.slice(-n) : [];
+                pre = n>0 ? normal.slice(0, -n) : normal;
+            } else if (normal.length==0) {
+                win = inverse.slice(0, n);
+                pre = inverse.slice(n);
+            } else {
                 return;
             }
-
-            const first = inverse.length==0 ||
-                inverse.length==1 && inverse[0][0]==rzp.firstMove()[0] ?
-                "" : inverse[0];
-            const last = normal.length==0 ||
-                normal.length==1 && normal[0][0]==rzp.lastMove()[0] ?
-                "" : normal[normal.length-1];
-
-            const cands = {
-                "U/D": 0,
-                "F/B": 0,
-                "R/L": 0,
-            };
-            delete cands[rzp.eo.axis];
-            delete cands[rzp.axis];
-            let lastAxis;
-            for (let c in cands) {
-                lastAxis = c;
-            }
-            let triggerOk;
-            if (restrictTriggerForm) {
-                const spec = getTriggerSpec(rzp.DRm);
-                if (!spec) {
-                    triggerOk = false;
-                } else {
-                    // isLastAxisQT: lastAxis の全クォーターターン (F, F', B, B' など)
-                    // pre-window と n=3 の中間手 M に使用
-                    const isLastAxisQT = m =>
-                        (m[0] == lastAxis[0] || m[0] == lastAxis[2]) && m[m.length-1] != "2";
-                    // classifyMiddleMove: n=4 の中間手 M1, M2 を "dr-qt" / "dr-ht" / "eo-qt" / "eo-ht" に分類。
-                    // lastAxis の手（isLastAxisQTで既に除外されるQT以外にハーフターンも含む）は null（対象外）。
-                    const classifyMiddleMove = m => {
-                        const half = m[m.length-1] == "2";
-                        if (m[0] == rzp.axis[0] || m[0] == rzp.axis[2]) return half ? "dr-ht" : "dr-qt";
-                        if (m[0] == rzp.eo.axis[0] || m[0] == rzp.eo.axis[2]) return half ? "eo-ht" : "eo-qt";
-                        return null;
-                    };
-                    if (inverse.length == 0) {
-                        // f2.normal → dr.normal (rev=false) or dr.inverse (rev=true)
-                        // T1, T2 は向き(primeの有無)を問わず、lastAxis のクォーターターンなら許可する。
-                        const isValidTrig = isLastAxisQT;
-                        const n = spec.n;
-                        const preWindow = n > 0 ? normal.slice(0, -n) : normal.slice();
-                        triggerOk = !preWindow.some(isLastAxisQT) &&
-                            checkTriggerWindow(n > 0 ? normal.slice(-n) : [], spec, isValidTrig, isLastAxisQT, classifyMiddleMove);
-                    } else if (normal.length == 0) {
-                        // f1.inverse → dr.inverse (rev=false) or dr.normal (rev=true)
-                        // T1, T2 は向き(primeの有無)を問わず、lastAxis のクォーターターンなら許可する。
-                        const isValidTrig = isLastAxisQT;
-                        const n = spec.n;
-                        const win = inverse.slice(0, n);
-                        const preWindow = inverse.slice(n);
-                        triggerOk = !preWindow.some(isLastAxisQT) &&
-                            checkTriggerWindow(win, spec, isValidTrig, isLastAxisQT, classifyMiddleMove);
-                    } else {
-                        triggerOk = false;
-                    }
-                }
-            } else {
-                triggerOk = (first=="" || first==lastAxis[0]+"'" || first==lastAxis[2]+"'") &&
-                            (last=="" || last==lastAxis[0] || last==lastAxis[2]);
-            }
-            if (triggerOk &&
-                cube.drBadEdge(rzp.axis)==0 && cube.drBadCorner(rzp.axis)==0) {
-                const dr = !rev ?
-                    new DR(scramble, rzp, normal, reverse(inverse)) :
-                    new DR(scramble, rzp, reverse(inverse), normal);
-                if (drCases && !drCases.includes(dr.htrSubset)) {
-                    return;
-                }
-                const finish = searchFinish(scramble, dr, maxFinishDepth);
-                if (finish) {
-                    finish.stages = analyzeFinish(scramble, dr, finish.normal);
-                    const fn = finish.normal;
-                    finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
-                    finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
-                }
-                // HTR / LS / finish までの手数のフィルター(通らない DR は表示も数えもしない)
-                if (passMoveFilter(finish, dr, moveFilter)) {
-                    post({
-                        type: "dr",
-                        dr: dr,
-                    });
-                    num++;
-                    if (finish) {
-                        post({
-                            type: "finish",
-                            finish: finish,
-                        });
-                        if (deepList) deepList.push(finish);
-                    } else {
-                        post({
-                            type: "finish_fail",
-                            finish: `> ${maxFinishDepth}`,
-                            dr: dr,
-                        });
-                    }
-                }
-            }
+            ok = !pre.some(isLastAxisQT) && checkTriggerWindow(win, spec, isLastAxisQT, isLastAxisQT, classify);
+        } else {
+            const first = inverse.length==0 || inverse.length==1 && inverse[0][0]==edgeMoves().first ? "" : inverse[0];
+            const last = normal.length==0 || normal.length==1 && normal[0][0]==edgeMoves().last ? "" : normal[normal.length-1];
+            ok = (first=="" || first==lastAxis[0]+"'" || first==lastAxis[2]+"'") &&
+                (last=="" || last==lastAxis[0] || last==lastAxis[2]);
         }
-
-        let h = drTableMax+1;
-        const drh = drTable.get(cube.extractDRKey(rzp.eo.axis, rzp.axis));
-        if (drh!==undefined) {
-            h = Math.min(h, drh);
-        }
-        if (depth+h>maxDepthN) {
+        if (!ok) return;
+        const dr = !rev ? new DR(scramble, rzp, normal, reverse(inverse), !!scan) : new DR(scramble, rzp, reverse(inverse), normal, !!scan);
+        if (scan) {
+            scan.found(dr);
+            if (Date.now()>=scan.deadline) num = maxNum = -1;     // 時間切れ: 以降の枝をすべて止める
             return;
         }
+        if (emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter)) num++;
+    }
+    // normal / inverse の手がつながる、前の段の最後の手の面
+    const edgeMoves = () => rev ? {first: rzp.lastMove()[0], last: rzp.firstMove()[0]} : {first: rzp.firstMove()[0], last: rzp.lastMove()[0]};
 
-        for (let m of moveCands[rzp.eo.axis]) {
-            if (normal.length>0) {
-                const last = normal[normal.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-            if (normal.length==0 && m[0]==rzp.lastMove()[0]) {
-                continue;
-            }
-
-            cube.move(m);
-            normal.push(m);
-
-            f2(depth+1, maxDepthN, rev, rzp);
-
-            cube.undo();
+    // t, b = 盤面の座標、left = 残りの手数、prev = 前の手の番号(-1 = なし)
+    function f(t, b, left, prev) {
+        if (num>=maxNum) return;
+        if (left==0) {
+            if (dist[t*NC+b]==0) leaf();
+            return;
+        }
+        if (dist[t*NC+b]>left) return;
+        // DR trigger の形に限るとき、トリガーより前では最後の軸の quarter turn を使わない
+        const noQT = restrictTriggerForm && left>spec.n;
+        const {mi, names, lastQT, allow} = F;
+        // 最初の手: 前の段の最後の手と同じ面は回さない(その形は始点の half turn で表す)
+        //  rev のとき normal は dr.inverse なので、つながるのは RZP の inverse 側の最後の手
+        const ban = edgeMoves().last;
+        for (let k=0; k<names.length; k++) {
+            if (noQT && lastQT[k]) continue;
+            if (prev>=0 ? !allow[prev][k] : normal.length>0 ? !moveFollows(names[k], normal[normal.length-1]) : names[k][0]==ban) continue;
+            normal.push(names[k]);
+            f(twMove[t*18+mi[k]], cbMove[b*18+mi[k]], left-1, k);
             normal.pop();
         }
     }
 
-    function f1(depth, maxDepthN, maxDepthI, rev, rzp) {
-        if (num>=maxNum) {
+    // RZP までを終えた盤面の表。revN / revI: 前の手と同じ面の half turn を足した形も始点にする
+    const bases = new Map();
+    const baseOf = (revI, revN) => {
+        const key = (rev ? 4 : 0)+revI*2+revN;
+        let e = bases.get(rzp);
+        if (!e) bases.set(rzp, e = []);
+        if (e[key]!==undefined) return e[key];
+        if (revI && rzp.inverseLength()==0 || revN && rzp.normalLength()==0) return e[key] = null;
+        const mI = revI ? rzp.firstMove()[0]+"2" : "", mN = revN ? rzp.lastMove()[0]+"2" : "";
+        const pre = !rev
+            ? [...(mI ? [mI] : []), ...reverse(rzp.inverse), ...reverse(rzp.eo.inverse)]
+            : [...(mN ? [mN] : []), ...reverse(rzp.normal), ...reverse(rzp.eo.normal)];
+        const post = !rev
+            ? [...rzp.eo.normal, ...rzp.normal, ...(mN ? [mN] : [])]
+            : [...rzp.eo.inverse, ...rzp.inverse, ...(mI ? [mI] : [])];
+        let t = E.X.twT["U/D"], b = E.X.cbT["U/D"];
+        for (const m of pre) { const i = F.idx[m]; t = twMove[t*18+i]; b = cbMove[b*18+i]; }
+        const S = rev ? F.stepI : F.stepS;
+        t = S.tw(t);
+        b = S.cb(b);
+        for (const m of post) { const i = F.idx[m]; t = twMove[t*18+i]; b = cbMove[b*18+i]; }
+        // T: 反対側の手を先に回した盤面に、続けて当てるための表
+        return e[key] = {t, b, mI, mN,
+            T: niss=="always" && !restrictTriggerForm ? Cube.makeTable([...pre.map(F.fx), ...(!rev ? F.scr : F.inv), ...post.map(F.fx)]) : null};
+    };
+    const go = (depthN, cube) => {
+        for (let revI=0; revI<2; revI++) for (let revN=0; revN<2; revN++) {
+            const s0 = baseOf(revI, revN);
+            if (!s0) continue;
+            // rev のとき、normal は dr.inverse、inverse は dr.normal を表す
+            const mi = rev ? s0.mN : s0.mI, mn = rev ? s0.mI : s0.mN;
+            if (mi && inverse.length>0) continue;            // 反対側に手があるときは、その手のつながりで表せる
+            let t = s0.t, b = s0.b;
+            if (cube) {
+                const C = s0.T.map(k => cube.C[k]);
+                t = readTw(C, "U/D");
+                b = readCb(C, "U/D");
+            }
+            if (dist[t*NC+b]>depthN) continue;
+            if (mi) inverse.push(mi);
+            if (mn) normal.push(mn);
+            if (!(restrictTriggerForm && inverse.length>0 && (normal.length>0 || depthN>0))) f(t, b, depthN, -1);
+            if (mi) inverse.pop();
+            if (mn) normal.pop();
+        }
+    };
+    // 反対側にも手を分ける形(NISS always)。反対側の手を先に全部ならべる
+    const t0 = Date.now();
+    const f1 = (left, depthN, cube) => {
+        if (num>=maxNum || Date.now()-t0>30000) return;
+        if (left==0) {
+            const adj = rev ? rzp.lastMove() : rzp.firstMove();
+            if (adj && inverse[inverse.length-1][0]==adj[0]) return;
+            go(depthN, cube);
             return;
         }
-
-        if (depth==maxDepthI) {
-            // 最後の1手がRZPまでの最後の1手と同じ面のものは弾く。
-            // TODO: F -> B などと順番を固定していることと合わせて、漏れがあるはず。
-            if (inverse.length>0 && rzp.firstMove()[0]) {
-                return;
-            }
-
-            for (let revI=0; revI<2; revI++) {
-                if (revI==1 && rzp.inverseLength()==0) {
-                    continue;
-                }
-                for (let revN=0; revN<2; revN++) {
-                    if (revN==1 && rzp.normalLength()==0) {
-                        continue;
-                    }
-
-                    if (!rev) {
-                        if (revI==1) {
-                            const m = rzp.firstMove()[0]+"2";
-                            cube.move(m);
-                            inverse.push(m);
-                        }
-                        for (let m of reverse(rzp.inverse)) {
-                            cube.move(m);
-                        }
-                        for (let m of reverse(rzp.eo.inverse)) {
-                            cube.move(m);
-                        }
-                        cube.moveTable(scrambleTable);
-                        for (let m of rzp.eo.normal) {
-                            cube.move(m);
-                        }
-                        for (let m of rzp.normal) {
-                            cube.move(m);
-                        }
-                        if (revN==1) {
-                            const m = rzp.lastMove()[0]+"2";
-                            cube.move(m);
-                            normal.push(m);
-                        }
-                    } else {
-                        if (revN==1) {
-                            const m = rzp.lastMove()[0]+"2";
-                            cube.move(m);
-                            inverse.push(m);
-                        }
-                        for (let m of reverse(rzp.normal)) {
-                            cube.move(m);
-                        }
-                        for (let m of reverse(rzp.eo.normal)) {
-                            cube.move(m);
-                        }
-                        cube.moveTable(inverseTable);
-                        for (let m of rzp.eo.inverse) {
-                            cube.move(m);
-                        }
-                        for (let m of rzp.inverse) {
-                            cube.move(m);
-                        }
-                        if (revI==1) {
-                            const m = rzp.firstMove()[0]+"2";
-                            cube.move(m);
-                            normal.push(m);
-                        }
-                    }
-
-                    f2(0, maxDepthN, rev, rzp);
-
-                    if (!rev) {
-                        if (revN==1) {
-                            cube.undo();
-                            normal.pop();
-                        }
-                        for (let m of rzp.normal) {
-                            cube.undo();
-                        }
-                        for (let m of rzp.eo.normal) {
-                            cube.undo();
-                        }
-                        cube.moveTable(inverseTable);
-                        for (let m of rzp.eo.inverse) {
-                            cube.undo();
-                        }
-                        for (let m of rzp.inverse) {
-                            cube.undo();
-                        }
-                        if (revI==1) {
-                            cube.undo();
-                            inverse.pop();
-                        }
-                    } else {
-                        if (revI==1) {
-                            cube.undo();
-                            normal.pop();
-                        }
-                        for (let m of rzp.inverse) {
-                            cube.undo();
-                        }
-                        for (let m of rzp.eo.inverse) {
-                            cube.undo();
-                        }
-                        cube.moveTable(scrambleTable);
-                        for (let m of reverse(rzp.eo.normal)) {
-                            cube.undo();
-                        }
-                        for (let m of reverse(rzp.normal)) {
-                            cube.undo();
-                        }
-                        if (revN==1) {
-                            cube.undo();
-                            inverse.pop();
-                        }
-                    }
-                }
-            }
-            return;
-        }
-
-        for (let m of moveCands[rzp.axis]) {
-            if (inverse.length>0) {
-                const last = inverse[inverse.length-1];
-                if (m[0]==last[0] ||
-                    m[0]=="F" && last[0]=="B" ||
-                    m[0]=="R" && last[0]=="L" ||
-                    m[0]=="U" && last[0]=="D") {
-                    continue;
-                }
-            }
-
-            cube.move(m);
+        for (const m of F.names) {
+            if (inverse.length>0 && !moveFollows(m, inverse[inverse.length-1])) continue;
+            cube.move(F.fx(m));
             inverse.push(m);
-
-            f1(depth+1, maxDepthN, maxDepthI, rev, rzp);
-
-            cube.undo();
+            f1(left-1, depthN, cube);
             inverse.pop();
+            cube.undo();
         }
-    }
+    };
 
-    for (let depth=0; depth<=maxDepth; depth++) {
-        if (num>=maxNum) {
-            break;
-        }
-        post({
-            type: "dr_depth",
-            depth: depth,
-        });
+    for (let depth=0; depth<=maxDepth && num<maxNum; depth++) {
+        if (!scan) post({type: "dr_depth", depth});
         for (let d=0; d<=depth; d++) {
-            for (let rzp of rzpDepth[d]) {
-                const rzpDepth = rzp.moves+rzp.eo.moves;
-                for (let depthI=0; depthI<=depth-rzpDepth; depthI++) {
-                    const depthN = depth-rzpDepth-depthI;
-                    if (niss=="never" && depthI>0 ||
-                        niss=="before" && depthN>0 && depthI>0) {
-                        continue;
-                    }
-
-                    if (depthN>=depthI) {
-                        f1(0, depthN, depthI, false, rzp);
-                    } else {
-                        f1(0, depthI, depthN, true, rzp);
-                    }
+            for (rzp of rzpDepth[d]) {
+                if (num>=maxNum) break;
+                spec = restrictTriggerForm ? getTriggerSpec(rzp.DRm) : null;
+                if (restrictTriggerForm && !spec) continue;
+                F = frameOf(rzp);
+                for (let depthI=0; depthI<=depth-d; depthI++) {
+                    const depthN = depth-d-depthI;
+                    if (niss=="never" && depthI>0 || niss=="before" && depthN>0 && depthI>0) continue;
+                    rev = depthN<depthI;
+                    const n = Math.max(depthN, depthI), i = Math.min(depthN, depthI);
+                    if (i==0) go(n, null);
+                    else if (!restrictTriggerForm) f1(i, n, new Cube());
                 }
             }
         }
@@ -2949,104 +2660,152 @@ const FIN_MOVES = ["F2", "B2", "R2", "L2", "U", "U2", "U'", "D", "D2", "D'"];
 const FIN_CT = FIN_MOVES.map(m => Int32Array.from(Cube2.cornerTable[m]));
 const FIN_E1T = FIN_MOVES.map(m => Int32Array.from(Cube2.edge1Table[m]));
 const FIN_E2T = FIN_MOVES.map(m => Int32Array.from(Cube2.edge2Table[m]));
-const FIN_EPARITY = [
-    0, 1, 1, 0, 0, 1,
-    1, 0, 0, 1, 1, 0,
-    0, 1, 1, 0, 0, 1,
-    1, 0, 0, 1, 1, 0,
-];
 const finKey = (c, e1, e2) => (c*40320+e1)*24+e2;
 
-// 完成状態から finishTableMax 手以内の状態の正確な距離。
-const finishTableMax = 6;
-const finishTable = new Map();
-{
-    finishTable.set(0, 0);
-    let P = [[0, 0, 0]];
-    for (let d=1; d<=finishTableMax; d++) {
-        const P2 = [];
-        for (let [c, e1, e2] of P) {
+// 完成状態から finishTableMax 手以内の状態(約2300万)の正確な距離。
+//  DR 軸を保つ16通りの対称(y 回転・上下の反転・左右の鏡映)で同じものを1つにまとめ、型付き配列のハッシュ表に入れる。
+//  キー = (コーナーの代表の番号*24+e2, e1)。A に k1 と e1 の上15ビット、V に e1 の最下位ビットと距離を入れる。
+const finishTableMax = 9;
+const FIN_SYM = (() => {
+    // 対称ごとの手の対応。鏡映では回す向きが逆になる
+    const inv = k => k=="" ? "'" : k=="'" ? "" : k;
+    const gen = [
+        m => ({F: "L", L: "B", B: "R", R: "F"}[m[0]] || m[0])+m.slice(1),
+        m => ({U: "D", D: "U", F: "B", B: "F"}[m[0]] || m[0])+m.slice(1),
+        m => ({R: "L", L: "R"}[m[0]] || m[0])+inv(m.slice(1)),
+    ];
+    const maps = [];
+    for (let a=0; a<4; a++) for (let b=0; b<2; b++) for (let c=0; c<2; c++) {
+        maps.push(FIN_MOVES.map(m => {
+            for (let k=0; k<a; k++) m = gen[0](m);
+            if (b) m = gen[1](m);
+            if (c) m = gen[2](m);
+            return FIN_MOVES.indexOf(m);
+        }));
+    }
+    // 状態の番号 → 対称で写した状態の番号(完成状態から手をたどって作る)
+    const table = (T, size) => {
+        const out = new Uint16Array(16*size), seen = new Uint8Array(size), Q = new Int32Array(size);
+        let head = 0, tail = 1;
+        seen[0] = 1;
+        while (head<tail) {
+            const x = Q[head++];
             for (let mi=0; mi<FIN_MOVES.length; mi++) {
-                const c2 = FIN_CT[mi][c], e12 = FIN_E1T[mi][e1], e22 = FIN_E2T[mi][e2];
-                const k = finKey(c2, e12, e22);
-                if (!finishTable.has(k)) {
-                    finishTable.set(k, d);
-                    P2.push([c2, e12, e22]);
+                const y = T[mi][x];
+                if (seen[y]) continue;
+                seen[y] = 1;
+                Q[tail++] = y;
+                for (let k=0; k<16; k++) out[k*size+y] = T[maps[k][mi]][out[k*size+x]];
+            }
+        }
+        return out;
+    };
+    const C = table(FIN_CT, 40320), E1 = table(FIN_E1T, 40320), E2 = table(FIN_E2T, 24);
+    // コーナーの代表: 16通りのうち番号が最小のもの
+    const cls = new Int16Array(40320), first = new Uint8Array(40320), all = new Uint16Array(40320), rep = [];
+    const idx = new Int16Array(40320).fill(-1);
+    for (let c=0; c<40320; c++) {
+        let min = 40320, k0 = 0, bits = 0;
+        for (let k=0; k<16; k++) {
+            const y = C[k*40320+c];
+            if (y<min) { min = y; k0 = k; bits = 0; }
+            if (y==min) bits |= 1<<k;
+        }
+        if (idx[min]<0) { idx[min] = rep.length; rep.push(min); }
+        cls[c] = idx[min];
+        first[c] = k0;
+        all[c] = bits;
+    }
+    return {E1, E2, cls, first, all, rep};
+})();
+const FIN_HASH_BITS = 22, FIN_HASH_MASK = (1<<FIN_HASH_BITS)-1;
+const finHashA = new Int32Array(1<<FIN_HASH_BITS).fill(-1);
+const finHashV = new Uint8Array(1<<FIN_HASH_BITS);
+const finHashSlot = (k1, k2) => (Math.imul(k1, 0x9E3779B1) ^ Math.imul(k2, 0x85EBCA77))>>>(32-FIN_HASH_BITS);
+{
+    const {E1, E2, cls, first, all, rep} = FIN_SYM;
+    const put = (k1, e1, d) => {
+        const a = k1<<15|e1>>1, lo = e1&1;
+        let i = finHashSlot(k1, e1);
+        while (finHashA[i]!=-1) {
+            if (finHashA[i]==a && finHashV[i]>>4==lo) return false;
+            i = (i+1)&FIN_HASH_MASK;
+        }
+        finHashA[i] = a;
+        finHashV[i] = lo<<4|d;
+        return true;
+    };
+    put(0, 0, 0);
+    let P = new Int32Array([0, 0, 0]), n = 1, total = 1;
+    for (let d=1; d<=finishTableMax; d++) {
+        const P2 = d<finishTableMax ? new Int32Array(n*FIN_MOVES.length*3) : null;
+        let n2 = 0;
+        for (let q=0; q<n; q++) {
+            const c = P[q*3], e1 = P[q*3+1], e2 = P[q*3+2];
+            for (let mi=0; mi<FIN_MOVES.length; mi++) {
+                const c2 = FIN_CT[mi][c], a2 = FIN_E1T[mi][e1], b2 = FIN_E2T[mi][e2], k = first[c2], q1 = cls[c2]*24;
+                if (!put(q1+E2[k*24+b2], E1[k*40320+a2], d)) continue;
+                total++;
+                // 代表に写す対称が複数あるときは、その全部の形を入れておく
+                const bits = all[c2];
+                if (bits!=1<<k) for (let h=k+1; h<16; h++) if (bits>>h&1 && put(q1+E2[h*24+b2], E1[h*40320+a2], d)) total++;
+                if (P2) {
+                    P2[n2*3] = rep[cls[c2]]; P2[n2*3+1] = E1[k*40320+a2]; P2[n2*3+2] = E2[k*24+b2];
+                    n2++;
                 }
             }
         }
         P = P2;
+        n = n2;
     }
-    console.log("Finish table constructed:", finishTable.size);
-}
-// finishTable を型付き配列のハッシュにしたもの(数値の Map は遅い)。キー = (c*24+e2, e1)
-const FIN_HASH_BITS = 19, FIN_HASH_MASK = (1<<FIN_HASH_BITS)-1;
-const finHashK1 = new Int32Array(1<<FIN_HASH_BITS).fill(-1);
-const finHashK2 = new Int32Array(1<<FIN_HASH_BITS);
-const finHashV = new Int8Array(1<<FIN_HASH_BITS);
-const finHashSlot = (k1, k2) => (Math.imul(k1, 0x9E3779B1) ^ Math.imul(k2, 0x85EBCA77))>>>(32-FIN_HASH_BITS);
-for (const [k, v] of finishTable) {
-    const e2 = k%24, r = (k-e2)/24, e1 = r%40320, c = (r-e1)/40320;
-    const k1 = c*24+e2, k2 = e1;
-    let i = finHashSlot(k1, k2);
-    while (finHashK1[i]>=0) i = (i+1)&FIN_HASH_MASK;
-    finHashK1[i] = k1; finHashK2[i] = k2; finHashV[i] = v;
+    console.log("Finish table constructed:", total);
 }
 // 正確な距離(finishTableMax 以内)。なければ -1
+const FS_CLS = FIN_SYM.cls, FS_FIRST = FIN_SYM.first, FS_E1 = FIN_SYM.E1, FS_E2 = FIN_SYM.E2;
 function finTableGet(c, e1, e2) {
-    const k1 = c*24+e2;
-    let i = finHashSlot(k1, e1);
+    const s = FS_FIRST[c], k1 = FS_CLS[c]*24+FS_E2[s*24+e2], x1 = FS_E1[s*40320+e1];
+    const a = k1<<15|x1>>1, lo = x1&1;
+    let i = finHashSlot(k1, x1);
     while (true) {
-        const x = finHashK1[i];
-        if (x<0) return -1;
-        if (x==k1 && finHashK2[i]==e1) return finHashV[i];
+        const x = finHashA[i];
+        if (x==-1) return -1;
+        if (x==a && finHashV[i]>>4==lo) return finHashV[i]&15;
         i = (i+1)&FIN_HASH_MASK;
     }
 }
+// finish の手数の下限(表を引くだけ)
+function finishDistLB(c, e1, e2) {
+    let h = finTableGet(c, e1, e2);
+    if (h>=0) return h;
+    h = finishTableMax+1;
+    const h2 = finishCornerE2Table[c*24+e2], h3 = finishEdgeTable[e1*24+e2];
+    if (h2!=255 && h2>h) h = h2;
+    if (h3!=255 && h3>h) h = h3;
+    return h;
+}
 
-// BFSで距離表を作る。index = encode(状態)、next(状態, mi) で遷移。255 = 未到達。
-function buildDistTable(size, start, next) {
-    const T = new Uint8Array(size).fill(255);
-    T[start] = 0;
-    let P = [start];
-    for (let d=1; P.length>0; d++) {
-        const P2 = [];
-        for (let x of P) {
-            for (let mi=0; mi<FIN_MOVES.length; mi++) {
-                const y = next(x, mi);
-                if (T[y]==255) {
-                    T[y] = d;
-                    P2.push(y);
-                }
+// BFSで距離表を作る。状態は (a, e2) の組、番号 = a*24+e2。255 = 未到達。
+function buildDistTable(TA) {
+    const size = 40320*24, T = new Uint8Array(size).fill(255), Q = new Int32Array(size);
+    const NM = FIN_MOVES.length;
+    let head = 0, tail = 1;
+    T[0] = 0;
+    while (head<tail) {
+        const x = Q[head++], d = T[x]+1, a = x/24|0, b = x%24;
+        for (let mi=0; mi<NM; mi++) {
+            const y = TA[mi][a]*24+FIN_E2T[mi][b];
+            if (T[y]==255) {
+                T[y] = d;
+                Q[tail++] = y;
             }
         }
-        P = P2;
     }
     return T;
 }
-
-// コーナー + E層パリティの距離(従来と同じ表)。index = C<<1 | parity。
-const finishCornerTable = buildDistTable(80640, 0, (x, mi) => {
-    const c = FIN_CT[mi][x>>1];
-    const e2 = FIN_E2T[mi][x&1];
-    return c<<1|FIN_EPARITY[e2];
-});
-console.log("Finish corner table constructed");
-
-// エッジ(U/D層8個 × E層4個)の距離。枝刈りを強くするために追加。index = E1*24 + E2。
-const finishEdgeTable = buildDistTable(40320*24, 0, (x, mi) => {
-    const e1 = FIN_E1T[mi][(x/24)|0];
-    const e2 = FIN_E2T[mi][x%24];
-    return e1*24+e2;
-});
-console.log("Finish edge table constructed");
-
-// コーナー + E層エッジ4個の並び の距離(コーナー+パリティの表より強い)。index = C*24 + E2。
-const finishCornerE2Table = buildDistTable(40320*24, 0, (x, mi) => {
-    const c = FIN_CT[mi][(x/24)|0];
-    const e2 = FIN_E2T[mi][x%24];
-    return c*24+e2;
-});
+// エッジ(U/D層8個 × E層4個)の距離。index = E1*24 + E2。
+const finishEdgeTable = buildDistTable(FIN_E1T);
+// コーナー + E層エッジ4個の並び の距離。index = C*24 + E2。
+const finishCornerE2Table = buildDistTable(FIN_CT);
 // 手の順番の制限: 同じ面は続けない、向かい合う面は決まった順だけ
 const FIN_FACE = FIN_MOVES.map(m => "UDFBRL".indexOf(m[0]));
 const FIN_ALLOW = new Uint8Array(11*FIN_MOVES.length);   // [前の手(10 = なし)][次の手]
@@ -3084,14 +2843,6 @@ for (const f of Object.values(PD_FAM)) {
     f.es = [];
     f.strips.forEach(([a, m, b], i) => { f.cs[a] = i; f.cs[b] = i; f.es[m] = i; });
 }
-function pdSwap(a, pairs) {
-    const b = a.slice();
-    for (const [x, y] of pairs) {
-        b[x] = a[y];
-        b[y] = a[x];
-    }
-    return b;
-}
 // バー・ペア・ヘッドライトの数から名前の前半(4B / 2P / HL / 0P など)を決める。
 function pdFeatureName(c, e, f) {
     let bars = 0, pairs = 0, hl = 0;
@@ -3119,90 +2870,53 @@ function ensurePostDRTables() {
     if (postDRTable) {
         return;
     }
-    const id = [0, 1, 2, 3, 4, 5, 6, 7];
-    const keyOf = s => perm2index8(s.c)*40320+perm2index8(s.e);
-    const apply = (s, m) => ({c: pdSwap(s.c, PD_HT[m].c), e: pdSwap(s.e, PD_HT[m].e)});
-    // HTR(半回転だけ)で届く状態をすべて列挙
-    const states = new Map();
-    const start = {c: id, e: id};
-    states.set(keyOf(start), start);
-    let q = [start];
-    while (q.length>0) {
-        const next = [];
-        for (const s of q) {
-            for (const m in PD_HT) {
-                const t = apply(s, m);
-                const k = keyOf(t);
-                if (!states.has(k)) {
-                    states.set(k, t);
-                    next.push(t);
-                }
-            }
+    // HTR(half turn だけ)で届く状態をすべて列挙して番号を付ける。to[番号*6 + 手] = 行き先の番号
+    const HT = Object.keys(PD_HT), mv = HT.map(m => FIN_MOVES.indexOf(m));
+    const keys = [0], id = new Map([[0, 0]]), to = [];
+    for (let h=0; h<keys.length; h++) {
+        const c = Math.floor(keys[h]/40320), e1 = keys[h]%40320;
+        for (const mi of mv) {
+            const k = FIN_CT[mi][c]*40320+FIN_E1T[mi][e1];
+            let v = id.get(k);
+            if (v===undefined) { id.set(k, v = keys.length); keys.push(k); }
+            to.push(v);
         }
-        q = next;
     }
-    // costMoves を1手、それ以外を0手と数えたときの、目標(isGoal)までの最小手数
-    function dist01(isGoal, costMoves) {
-        const dist = new Map();
-        let frontier = [];
-        for (const [k, s] of states) {
-            if (isGoal(s, k)) {
-                dist.set(k, 0);
-                frontier.push(s);
-            }
-        }
-        let d = 0;
-        while (frontier.length>0) {
-            const level = [...frontier];
-            const stack = [...frontier];
-            while (stack.length>0) {
-                const s = stack.pop();
-                for (const m in PD_HT) {
-                    if (costMoves.includes(m)) continue;
-                    const t = apply(s, m);
-                    const k = keyOf(t);
-                    if (!dist.has(k)) {
-                        dist.set(k, d);
-                        stack.push(t);
-                        level.push(t);
-                    }
-                }
+    const n = keys.length;
+    const cp = keys.map(k => Math.floor(k/40320)), ep = keys.map(k => k%40320);
+    const permCache = new Map();
+    const perm = x => { let p = permCache.get(x); if (!p) permCache.set(x, p = index2perm8(x)); return p; };
+    // costMoves を1手、それ以外を0手と数えたときの、目標までの最小手数
+    const dist01 = (goal, costMoves) => {
+        const cost = HT.map(m => costMoves.includes(m)), dist = new Int8Array(n).fill(-1);
+        let level = [];
+        for (let i=0; i<n; i++) if (goal(i)) { dist[i] = 0; level.push(i); }
+        for (let d=0; level.length>0; d++) {
+            for (let h=0; h<level.length; h++) for (let m=0; m<6; m++) {
+                const t = to[level[h]*6+m];
+                if (!cost[m] && dist[t]<0) { dist[t] = d; level.push(t); }
             }
             const next = [];
-            for (const s of level) {
-                for (const m of costMoves) {
-                    const t = apply(s, m);
-                    const k = keyOf(t);
-                    if (!dist.has(k)) {
-                        dist.set(k, d+1);
-                        next.push(t);
-                    }
-                }
+            for (const x of level) for (let m=0; m<6; m++) {
+                const t = to[x*6+m];
+                if (cost[m] && dist[t]<0) { dist[t] = d+1; next.push(t); }
             }
-            frontier = next;
-            d++;
+            level = next;
         }
         return dist;
+    };
+    const names = {}, dists = {};
+    for (const F of ["RL", "FB"]) {
+        const a = names[F] = keys.map((_, i) => pdFeatureName(perm(cp[i]), perm(ep[i]), PD_FAM[F]));
+        dists[F] = dist01(i => a[i]=="4B", PD_FAM[F].cost);
     }
-    const allBars = f => s => pdFeatureName(s.c, s.e, f)=="4B";
-    const rlDist = dist01(allBars(PD_FAM.RL), PD_FAM.RL.cost);
-    const fbDist = dist01(allBars(PD_FAM.FB), PD_FAM.FB.cost);
     // FR(DR軸): <R2, L2, F2, B2> で揃う状態(E層エッジは無視)まで、U2/D2 が何回必要か
-    const solvedKey = keyOf(start);
-    const frOrbit = dist01((s, k) => k==solvedKey, ["R2", "L2", "F2", "B2"]);
-    const frGoal = new Set([...frOrbit.entries()].filter(([k, d]) => d==0).map(([k]) => k));
-    const frDist = dist01((s, k) => frGoal.has(k), ["U2", "D2"]);
-
+    const frOrbit = dist01(i => i==0, ["R2", "L2", "F2", "B2"]);
+    const frDist = dist01(i => frOrbit[i]==0, ["U2", "D2"]);
     postDRTable = new Map();
-    for (const [k, s] of states) {
-        postDRTable.set(k, {
-            rl: pdFeatureName(s.c, s.e, PD_FAM.RL)+rlDist.get(k),
-            fb: pdFeatureName(s.c, s.e, PD_FAM.FB)+fbDist.get(k),
-            fr: frDist.get(k),
-        });
-    }
+    for (let i=0; i<n; i++) postDRTable.set(keys[i], {rl: names.RL[i]+dists.RL[i], fb: names.FB[i]+dists.FB[i], fr: frDist[i]});
     // LS: E層以外が揃っている(センターE2ズレ = U2 D2 の状態も含む)
-    pdLSKeys = new Set([solvedKey, keyOf(apply(apply(start, "U2"), "D2"))]);
+    pdLSKeys = new Set([0, keys[to[to[HT.indexOf("U2")]*6+HT.indexOf("D2")]]]);
 }
 
 function fixAxisMove(axis, m) {
@@ -3297,34 +3011,80 @@ function insTables() {
     return INS_TABLES;
 }
 
-// 打ち消し(同じ面の連続、向かい合う面をはさんだ同じ面)を整理
-function simplifyMoves(moves) {
-    const amt = m => m.length==1 ? 1 : (m[1]=="2" ? 2 : 3);
-    const str = (f, a) => a==1 ? f : (a==2 ? f+"2" : f+"'");
-    const opp = {U: "D", D: "U", F: "B", B: "F", R: "L", L: "R"};
-    let list = moves.map(m => ({f: m[0], a: amt(m)}));
+// 手の番号: 面(U L F R B D = 0〜5)*4 + 回転量(1〜3)。向かい合う面は MV_OPP
+const MV_FACE = {U: 0, L: 1, F: 2, R: 3, B: 4, D: 5};
+const MV_OPP = [5, 3, 4, 1, 2, 0];
+const mvCode = m => MV_FACE[m[0]]*4+(m.length==1 ? 1 : m[1]=="2" ? 2 : 3);
+const mvName = c => "ULFRBD"[c>>2]+["", "", "2", "'"][c&3];
+// buf の先頭 n 手の打ち消しを整理して、残った手数を返す(simplifyMoves と同じ規則。buf を書き換える)
+function simplifyCodes(buf, n) {
     let changed = true;
     while (changed) {
         changed = false;
-        const out = [];
-        for (const x of list) {
-            const n = out.length;
-            if (n>0 && out[n-1].f==x.f) {
-                out[n-1].a = (out[n-1].a+x.a)%4;
-                if (out[n-1].a==0) out.pop();
+        let k = 0;
+        for (let i=0; i<n; i++) {
+            const x = buf[i], f = x>>2;
+            if (k>0 && buf[k-1]>>2==f) {
+                const a = (buf[k-1]+x)&3;
+                if (a) buf[k-1] = f<<2|a; else k--;
                 changed = true;
-            } else if (n>1 && out[n-2].f==x.f && out[n-1].f==opp[x.f]) {
-                out[n-2].a = (out[n-2].a+x.a)%4;
-                if (out[n-2].a==0) out.splice(n-2, 1);
+            } else if (k>1 && buf[k-2]>>2==f && buf[k-1]>>2==MV_OPP[f]) {
+                const a = (buf[k-2]+x)&3;
+                if (a) buf[k-2] = f<<2|a; else { buf[k-2] = buf[k-1]; k--; }
                 changed = true;
             } else {
-                out.push({...x});
+                buf[k++] = x;
             }
         }
-        list = out;
+        n = k;
     }
-    return list.map(x => str(x.f, x.a));
+    return n;
 }
+// スライス(E, E', E2, M, …, S2 = 0〜8)を入れたときの「面の手2つ + 持ち替え」を数値にしたもの
+const SLICE_ID = {};
+["E", "M", "S"].forEach((X, i) => ["", "'", "2"].forEach((k, j) => { SLICE_ID[X+k] = i*3+j; }));
+let INS_CODES = null;
+function insCodes() {
+    if (INS_CODES) return INS_CODES;
+    const IT = insTables();
+    INS_CODES = Object.keys(SLICE_ID).map(m => {
+        const sa = IT.sliceAs[m];
+        return {m1: mvCode(sa.moves[0]), m2: mvCode(sa.moves[1]), rel: Uint8Array.from("ULFRBD", f => MV_FACE[IT.relabel[sa.rot][f]])};
+    });
+    return INS_CODES;
+}
+const EXP_BUF = new Uint8Array(256);
+// スケルトン W(番号の列)に ins([位置, スライス番号, …] を位置の小さい順に)を入れた解の手数
+function insertedLength(W, ins, cnt) {
+    const IC = insCodes(), n = W.length, buf = EXP_BUF;
+    let m0 = 0, m1 = 1, m2 = 2, m3 = 3, m4 = 4, m5 = 5, q = 0, k = 0;
+    const map = MAP_BUF;
+    map[0] = m0; map[1] = m1; map[2] = m2; map[3] = m3; map[4] = m4; map[5] = m5;
+    for (let i=0; i<=n; i++) {
+        while (q<cnt && ins[q*2]==i) {
+            const s = IC[ins[q*2+1]];
+            buf[k++] = map[s.m1>>2]<<2|(s.m1&3);
+            buf[k++] = map[s.m2>>2]<<2|(s.m2&3);
+            m0 = map[s.rel[0]]; m1 = map[s.rel[1]]; m2 = map[s.rel[2]]; m3 = map[s.rel[3]]; m4 = map[s.rel[4]]; m5 = map[s.rel[5]];
+            map[0] = m0; map[1] = m1; map[2] = m2; map[3] = m3; map[4] = m4; map[5] = m5;
+            q++;
+        }
+        if (i<n) buf[k++] = map[W[i]>>2]<<2|(W[i]&3);
+    }
+    return simplifyCodes(buf, k);
+}
+const MAP_BUF = new Uint8Array(6);
+
+// 打ち消し(同じ面の連続、向かい合う面をはさんだ同じ面)を整理
+function simplifyMoves(moves) {
+    const n = moves.length, buf = n<=256 ? SIMP_BUF : new Uint8Array(n);
+    for (let i=0; i<n; i++) buf[i] = mvCode(moves[i]);
+    const k = simplifyCodes(buf, n), out = new Array(k);
+    for (let i=0; i<k; i++) out[i] = mvName(buf[i]);
+    return out;
+}
+const SIMP_BUF = new Uint8Array(256);
+
 
 function lsAndInsertion(scramble, dr, mode, htrMoves, cH, eH) {
     const L = lsDistTable();
@@ -3349,65 +3109,67 @@ function lsAndInsertion(scramble, dr, mode, htrMoves, cH, eH) {
     const I = [...eo.inverse, ...rzp.inverse, ...dr.inverse, ...(mode=="inverse" ? htrMoves : [])];
     const skeleton = [...N, ...reverse(I)];
 
-    // スライスインサート(最大2か所)
-    const T = Cube.moveTable;
-    const n = skeleton.length;
-    const apply = (C, t) => t.map(k => C[k]);
-    const solved = C => {
-        for (let f=0; f<6; f++) for (let k=1; k<9; k++) if (C[f*9+k]!=C[f*9]) return false;
-        return true;
-    };
-    const start = new Cube();
-    for (const m of scramble) start.move(m);
-    const P = [start.C.slice()];
-    for (const m of skeleton) P.push(apply(P[P.length-1], T[m]));
-    const ident = [...Array(54).keys()];
-    const S = new Array(n+1);
-    S[n] = ident;
-    for (let i=n-1; i>=0; i--) S[i] = Cube.composite([T[skeleton[i]], S[i+1]]);
+    // スライスインサート(最大2か所)。
+    //  スケルトンの i 手目の後に入れたスライス x は、解全体の先頭に g = A x A^-1 を足したのと同じ(A = 最初の i 手)。
+    //  残りのずれ Q = S^-1 rot W^-1 に対して g1 = Q、または g1 g2 = Q になる組を探す
     const X = {"U/D": "E", "F/B": "S", "R/L": "M"}[axis];
-    const sm = [X, X+"'", X+"2"];
-    const cands = [];
-    if (solved(P[n])) cands.push([]);
-    for (let i=0; i<=n; i++) {
-        for (const a of sm) {
-            const Q0 = apply(P[i], T[a]);
-            if (solved(apply(Q0, S[i]))) cands.push([{pos: i, move: a}]);
-            let Q = Q0;
-            for (let j=i; j<=n; j++) {
-                if (j>i || true) {
-                    for (const b of sm) {
-                        if (j==i) continue;
-                        if (solved(apply(apply(Q, T[b]), S[j]))) cands.push([{pos: i, move: a}, {pos: j, move: b}]);
-                    }
-                }
-                if (j<n) Q = apply(Q, T[skeleton[j]]);
-            }
-        }
-    }
-    if (cands.length==0) {
-        return {lsMoves, skeleton, insert: null, solution: null};
-    }
+    const pairs = lsInsertPairs(scramble, skeleton, X);
+    if (pairs.length==0) return {lsMoves, skeleton, insert: null, solution: null};
     // 面の回転に直して打ち消しを整理し、最も短いものを選ぶ
-    const IT = insTables();
-    const expand = ins => {
-        let list = skeleton.map(m => ({m}));
-        // 後ろのインサートから順に、持ち替えを末尾へ送る
-        const sorted = [...ins].sort((a, b) => b.pos-a.pos);
-        for (const x of sorted) {
-            const sa = IT.sliceAs[x.move];
-            const rel = IT.relabel[sa.rot];
-            const after = list.slice(x.pos).map(o => ({m: rel[o.m[0]]+o.m.substr(1)}));
-            list = [...list.slice(0, x.pos), ...sa.moves.map(m => ({m})), ...after];
-        }
-        return simplifyMoves(list.map(o => o.m));
-    };
-    let best = null;
-    for (const ins of cands) {
-        const sol = expand(ins);
-        if (!best || sol.length<best.solution.length) best = {insert: ins, solution: sol};
+    const W = skeleton.map(mvCode), flat = [0, 0, 0, 0];
+    let best = null, bestLen = Infinity;
+    for (const ins of pairs) {
+        ins.forEach((x, k) => { flat[k*2] = x.pos; flat[k*2+1] = SLICE_ID[x.move]; });
+        const len = insertedLength(W, flat, ins.length);
+        if (len<bestLen) { best = ins; bestLen = len; }
     }
-    return {lsMoves, skeleton, insert: markInsertions(best.insert), solution: best.solution};
+    return {lsMoves, skeleton, insert: markInsertions(best), solution: expandInsertions(skeleton, best)};
+}
+function lsInsertPairs(scramble, skeleton, X) {
+    const D = deepInit(), n = skeleton.length;
+    const end = new Cube();
+    end.run(scramble);
+    for (const m of skeleton) end.apply(m);
+    const rot = solvedFrame(end.C);
+    if (!rot) return [];
+    const sm = [X, X+"'", X+"2"];
+    let A = D.id;
+    const g = [], inv = [];
+    for (let i=0; i<=n; i++) {
+        const Ai = dInv(A);
+        for (const x of sm) g.push(dComp(dComp(A, D.SL[x], new Uint8Array(30)), Ai, new Uint8Array(30)));
+        if (i<n) A = dComp(A, D.P[skeleton[i]], new Uint8Array(30));
+    }
+    // スライスは位置によらず X → X' が逆、X2 は自分が逆
+    const invOf = v => v-v%3+[1, 0, 2][v%3];
+    const Q = dComp(dComp(dInv(dScramble(scramble)), rot, new Uint8Array(30)), dInv(A), new Uint8Array(30));
+    const same = (a, b) => { for (let i=0; i<30; i++) if (a[i]!=b[i]) return false; return true; };
+    const out = [];
+    if (same(Q, D.id)) out.push([]);
+    const at = new Map();
+    g.forEach((x, v) => { const h = dHash(x); if (at.has(h)) at.get(h).push(v); else at.set(h, [v]); });
+    const buf = new Uint8Array(30);
+    for (let v=0; v<g.length; v++) {
+        const i = v/3|0;
+        if (same(g[v], Q)) out.push([{pos: i, move: sm[v%3]}]);
+        dComp(g[invOf(v)], Q, buf);
+        for (const w of at.get(dHash(buf)) || []) {
+            if ((w/3|0)>i && same(g[w], buf)) out.push([{pos: i, move: sm[v%3]}, {pos: w/3|0, move: sm[w%3]}]);
+        }
+    }
+    return out;
+}
+// スクランブルを、エッジとセンターの30枚だけで表したもの
+const D_SCR = new WeakMap();
+function dScramble(scramble) {
+    let S = D_SCR.get(scramble);
+    if (!S) {
+        const D = deepInit();
+        S = D.id;
+        for (const m of scramble) S = dComp(S, D.P[m], new Uint8Array(30));
+        D_SCR.set(scramble, S);
+    }
+    return S;
 }
 
 // 同じスライスには同じ記号(*, %, #)を付ける
@@ -3424,7 +3186,8 @@ function markInsertions(ins) {
 function expandInsertions(skeleton, ins) {
     const IT = insTables();
     let list = skeleton.slice();
-    for (const x of [...ins].sort((a, b) => b.pos-a.pos)) {
+    // 後ろから展開する。同じ位置のものは、並びの後ろのものから(前のものが先に回る)
+    for (const x of ins.map((x, i) => ({...x, i})).sort((a, b) => b.pos-a.pos || b.i-a.i)) {
         const sa = IT.sliceAs[x.move];
         const rel = IT.relabel[sa.rot];
         const after = list.slice(x.pos).map(m => rel[m[0]]+m.substr(1));
@@ -3435,10 +3198,175 @@ function expandInsertions(skeleton, ins) {
 
 function isSolvedBy(scramble, moves) {
     const c = new Cube();
-    for (const m of scramble) c.move(m);
+    c.run(scramble);
     for (const m of moves) c.move(m);
     for (let f=0; f<6; f++) for (let k=1; k<9; k++) if (c.C[f*9+k]!=c.C[f*9]) return false;
     return true;
+}
+
+// ===== 中層(スライス)のエッジの状態 =====
+//  コーナーの向きに合わせて見て、スライス X(E/M/S)の4つのエッジがどう入れ替わっているかを調べる。
+//  戻り値: {type, axis} type = "t"(そろっている) / "g"(対角どうしの交換) / "p"(axis の2面それぞれで交換) / "3e" / "2e" / "4e" / null(位置・向きが外れている)
+let SLICE_FRAMES = null;
+const SLICE_FACES = {E: ["F", "R", "B", "L"], M: ["U", "F", "D", "B"], S: ["U", "R", "D", "L"]};
+function sliceState(C, X) {
+    const face = i => "ULFRBD"[i/9|0];
+    if (!SLICE_FRAMES) {
+        SLICE_FRAMES = new Map();
+        const cs = Cube.CORNER_STICKERS.flat();
+        for (const a of ["", "x", "x2", "x'", "z", "z'"]) for (const b of ["", "y", "y2", "y'"]) {
+            const c = new Cube();
+            if (a) c.move(a);
+            if (b) c.move(b);
+            SLICE_FRAMES.set(cs.map(i => c.C[i]).join(""), c.C.slice());
+        }
+        SLICE_FRAMES.cs = cs;
+    }
+    const F = SLICE_FRAMES.get(SLICE_FRAMES.cs.map(i => C[i]).join(""));
+    if (!F) return null;
+    const ring = SLICE_FACES[X];
+    const pos = Cube.EDGE_STICKERS.filter(p => p.every(i => ring.includes(face(i))));
+    const perm = [];
+    for (const p of pos) perm.push(pos.findIndex(q => F[q[0]]==C[p[0]] && F[q[1]]==C[p[1]] || F[q[1]]==C[p[0]] && F[q[0]]==C[p[1]]));
+    if (perm.includes(-1)) return null;
+    const moved = perm.filter((v, i) => v!=i).length;
+    if (moved==0) return {type: "t"};
+    if (moved<4) return {type: moved+"e"};
+    if (perm.some((v, i) => perm[v]!=i)) return {type: "4e"};
+    const common = pos[0].map(face).find(f => pos[perm[0]].map(face).includes(f));
+    if (!common) return {type: "g"};
+    return {type: "p", axis: {U: "U/D", D: "U/D", F: "F/B", B: "F/B", R: "R/L", L: "R/L"}[common]};
+}
+// VR(Vierergruppe Reduction): インサートを quarter turn のスライスと half turn のスライスに分け、
+//  quarter turn だけを入れたときの中層の状態を調べる。half turn のスライスだけでそろう形なら返す。
+function vrInfo(scramble, skeleton, insert) {
+    if (!insert || insert.length==0) return null;
+    const X = insert[0].move[0];
+    if (insert.some(x => x.move[0]!=X)) return null;
+    const qt = insert.filter(x => x.move[1]!="2"), ht = insert.filter(x => x.move[1]=="2");
+    const c = new Cube();
+    c.run(scramble);
+    for (let i=0; i<=skeleton.length; i++) {
+        for (const x of qt) if (x.pos==i) c.move(x.move);
+        if (i<skeleton.length) c.move(skeleton[i]);
+    }
+    // インサートのあとに DR 以外の手(NISS の継ぎ目など)があると、残りは最後に別のスライスへ移る。
+    //  E/M/S を全部見て、そろっていないものが1つだけのとき、それを残りとする
+    const all = ["E", "M", "S"].map(Y => [Y, sliceState(c.C, Y)]);
+    if (all.some(([, q]) => !q || !["t", "g", "p"].includes(q.type))) return null;
+    const off = all.filter(([, q]) => q.type!="t");
+    if (off.length>1) return null;
+    const [Y, st] = off[0] || [X, {type: "t"}];
+    return {slice: Y, qt: qt.map(x => ({mark: x.mark, move: x.move})), ht: ht.map(x => ({mark: x.mark, move: x.move})), state: st};
+}
+
+// ===== 同値変形 =====
+//  DR の手順と同じ働きをする、同じ長さ以下の手順をすべて探す(前半・後半を表で突き合わせる)。
+//  ignoreE: 中層のエッジとセンターは違ってもよい(スライスインサートの前に使う形)。
+//   このとき全体が y^k 回ってもよい。k≠0 なら、そのあとは持ち直して続ける。
+let VAR_LISTS = null;
+function variantLists(d) {
+    if (!VAR_LISTS) VAR_LISTS = [[{c: 0, a: 0, b: 0, seq: [], last: FIN_MOVES.length}]];
+    while (VAR_LISTS.length<=d) {
+        const out = [];
+        for (const s of VAR_LISTS[VAR_LISTS.length-1]) for (let mi=0; mi<FIN_MOVES.length; mi++) {
+            if (!FIN_ALLOW[s.last*FIN_MOVES.length+mi]) continue;
+            out.push({c: FIN_CT[mi][s.c], a: FIN_E1T[mi][s.a], b: FIN_E2T[mi][s.b], seq: [...s.seq, mi], last: mi});
+        }
+        VAR_LISTS.push(out);
+    }
+    return VAR_LISTS[d];
+}
+function seqVariants(moves, axis, ignoreE, pre = [], post = []) {
+    const fx = m => fixAxisMove(axis, m), ufx = m => XD_UNFIX[axis][m[0]]+m.slice(1);
+    const base = simplifyMoves(moves).map(fx);
+    if (base.some(m => !FIN_MOVES.includes(m))) return {error: "axis"};
+    const n = base.length;
+    if (n>12) return {error: "long"};
+    const idx = m => FIN_MOVES.indexOf(m);
+    const step = (s, mi) => [FIN_CT[mi][s[0]], FIN_E1T[mi][s[1]], FIN_E2T[mi][s[2]]];
+    let T = [0, 0, 0];
+    for (const m of base) T = step(T, idx(m));
+    const targets = [{k: 0, T}];
+    if (ignoreE) for (let k=1; k<4; k++) {
+        T = step(step(T, idx("U")), idx("D'"));
+        targets.push({k, T});
+    }
+    const invIdx = FIN_MOVES.map(m => idx(m.length==1 ? m+"'" : m[1]=="'" ? m[0] : m));
+    const found = new Map();
+    const LIMIT = 20000, SHOW = 200;
+    let total = 0;
+    // y^k 回った形のあとは、面の名前を付け替えて続ける(y: F→L→B→R→F)
+    const yMap = {F: "L", L: "B", B: "R", R: "F", U: "U", D: "D"};
+    const turn = (m, k) => { let f = m[0]; for (let i=0; i<k; i++) f = yMap[f]; return f+m.slice(1); };
+    const fPre = pre.map(fx), fPost = post.map(fx);
+    const lenWith = (w, k) => simplifyMoves([...fPre, ...w, ...fPost.map(m => turn(m, k))]).length;
+    for (let L=0; L<=n; L++) {
+        const la = L>>1, lb = L-la;
+        const map = new Map();
+        const key = s => ignoreE ? s[0]*40320+s[1] : (s[0]*40320+s[1])*24+s[2];
+        for (const x of variantLists(la)) {
+            const k = key([x.c, x.a, x.b]);
+            if (!map.has(k)) map.set(k, []);
+            map.get(k).push(x.seq);
+        }
+        for (const y of variantLists(lb)) for (const {k, T} of targets) {
+            let s = T;
+            for (const mi of y.seq) s = step(s, mi);
+            const hit = map.get(key(s));
+            if (!hit) continue;
+            for (const a of hit) {
+                const w = [...a, ...y.seq.slice().reverse().map(mi => invIdx[mi])].map(mi => FIN_MOVES[mi]);
+                if (simplifyMoves(w).length!=L) continue;
+                // 向かい合う面の順番だけの違いは1つにまとめる
+                for (let i=0; i+1<w.length; i++) if (w[i][0]=="D" && w[i+1][0]=="U" || w[i][0]=="B" && w[i+1][0]=="F" || w[i][0]=="L" && w[i+1][0]=="R") [w[i], w[i+1]] = [w[i+1], w[i]];
+                const t = w.join(" ");
+                if (found.has(t)) continue;
+                total++;
+                if (found.size<LIMIT) found.set(t, {w, k});
+            }
+        }
+    }
+    const qtOf = w => w.filter(m => m[1]!="2").length;
+    const list = [...found.values()].map(x => ({...x, tot: lenWith(x.w, x.k)}));
+    list.sort((x, y) => x.tot-y.tot || x.w.length-y.w.length || x.k-y.k || qtOf(x.w)-qtOf(y.w));
+    const items = list.slice(0, SHOW).map(({w, k, tot}) => {
+        const c = new Cube();
+        for (const m of [...reverse(base), ...w]) c.move(m);
+        const e = sliceState(c.C, "E");
+        return {moves: w.map(ufx), k, len: w.length, tot, e: e && e.type=="p" ? {type: "p", axis: xdUnfixAxis(axis, e.axis)} : e,
+            qt: qtOf(w), same: k==0 && e && e.type=="t"};
+    });
+    items.sort((x, y) => x.tot-y.tot || x.len-y.len || (y.same-x.same) || x.k-y.k || x.qt-y.qt);
+    // 持ち直しの向き(元の軸での名前)
+    const rot = {"U/D": "y", "F/B": "z", "R/L": "x"}[axis], rev = axis=="F/B" ? XD_UNFIX[axis].U=="B" : axis=="R/L" ? XD_UNFIX[axis].U=="L" : false;
+    const holds = ["", rev ? rot : rot+"'", rot+"2", rev ? rot+"'" : rot];
+    return {n, nTot: lenWith(base, 0), items, total, input: base.map(ufx), holds};
+}
+// U/D 軸に向けた座標の軸の名前を、元の向きの名前に戻す
+function xdUnfixAxis(axis, a) {
+    return {U: "U/D", D: "U/D", F: "F/B", B: "F/B", R: "R/L", L: "R/L"}[XD_UNFIX[axis][a[0]]];
+}
+
+// ===== EO の見逃しチェック =====
+//  設定に関係なく、maxDepth 手以下の EO を全部出し、軸・bad edge の数・HTR 的に等価な組を付ける。
+let TOOL_SILENT = false;
+function eoCheckList(scramble, maxDepth) {
+    TOOL_SILENT = true;
+    let eos;
+    try { eos = searchEO(scramble, maxDepth, "always", 20000); } finally { TOOL_SILENT = false; }
+    const c = new Cube();
+    c.run(scramble);
+    const bad = {};
+    for (const a of ["F/B", "R/L", "U/D"]) bad[a] = c.eoBadEdge(a);
+    const eq = eoEquivalence(eos);
+    return {bad, eos: eos.map(e => ({id: e.id, axis: e.axis, normal: e.normal, inverse: e.inverse, htr: eq[e.id] ? eq[e.id].htr : []}))};
+}
+// 入力された手順が本当に EO になっているか(どの軸か)
+function eoAxesOf(scramble, normal, inverse) {
+    const c = new Cube();
+    for (const m of [...reverse(inverse), ...scramble, ...normal]) c.move(m);
+    return ["F/B", "R/L", "U/D"].filter(a => c.eoBadEdge(a)==0);
 }
 
 // 最適な finish の LS 部分にある「向かい合う面の四分の一回転の組」(U D' など)を
@@ -3604,65 +3532,49 @@ let HTRB = null;
 function htrbInit() {
     if (HTRB) return HTRB;
     const NM = FIN_MOVES.length;
-    const half = FIN_MOVES.map((m, i) => i).filter(i => FIN_MOVES[i].length==2 && FIN_MOVES[i][1]=="2");
-    const key = (c, e1, e2) => (c*40320+e1)*24+e2;
+    const half = FIN_MOVES.map((m, i) => i).filter(i => FIN_MOVES[i][1]=="2");
+    // half turn だけで届くコーナー(96通り)・U/D 層のエッジ(576通り)に小さい番号を付ける
+    const compact = T => {
+        const id = new Int16Array(40320).fill(-1), list = [0];
+        id[0] = 0;
+        for (let h=0; h<list.length; h++) for (const mi of half) {
+            const y = T[mi][list[h]];
+            if (id[y]<0) { id[y] = list.length; list.push(y); }
+        }
+        return {id, list};
+    };
+    const K = compact(FIN_CT), A = compact(FIN_E1T), nA = A.list.length*24;
     // half turn だけで揃う状態(HTR)
-    const set = new Set([key(0, 0, 0)]);
-    const cs = new Uint8Array(40320), e1s = new Uint8Array(40320), e2s = new Uint8Array(24);
-    let q = [[0, 0, 0]];
-    cs[0] = e1s[0] = e2s[0] = 1;
-    while (q.length) {
-        const nq = [];
-        for (const [c, e1, e2] of q) {
-            for (const mi of half) {
-                const c2 = FIN_CT[mi][c], a2 = FIN_E1T[mi][e1], b2 = FIN_E2T[mi][e2];
-                const k = key(c2, a2, b2);
-                if (set.has(k)) continue;
-                set.add(k);
-                cs[c2] = e1s[a2] = e2s[b2] = 1;
-                nq.push([c2, a2, b2]);
-            }
+    const inSet = new Uint8Array(K.list.length*nA), Q = new Int32Array(inSet.length);
+    let head = 0, tail = 1;
+    inSet[0] = 1;
+    while (head<tail) {
+        const x = Q[head++], b = x%24, a = (x/24|0)%A.list.length, c = x/nA|0;
+        for (const mi of half) {
+            const y = K.id[FIN_CT[mi][K.list[c]]]*nA+A.id[FIN_E1T[mi][A.list[a]]]*24+FIN_E2T[mi][b];
+            if (!inSet[y]) { inSet[y] = 1; Q[tail++] = y; }
         }
-        q = nq;
     }
-    // コーナー / U・D 層の辺 / E 層の辺 それぞれの、HTR までの最短(下限に使う)
-    const dist = (n, T, seed) => {
-        const d = new Int8Array(n).fill(-1);
-        let fr = [];
-        for (let i=0; i<n; i++) if (seed[i]) { d[i] = 0; fr.push(i); }
-        for (let k=1; fr.length; k++) {
-            const nf = [];
-            for (const x of fr) for (let mi=0; mi<NM; mi++) {
-                const y = T[mi][x];
-                if (d[y]<0) { d[y] = k; nf.push(y); }
-            }
-            fr = nf;
-        }
-        return d;
-    };
+    const has = (c, e1, e2) => K.id[c]>=0 && A.id[e1]>=0 && inSet[K.id[c]*nA+A.id[e1]*24+e2]==1;
     // (コーナー, E 層), (U・D 層の辺, E 層) の組での HTR までの最短(より強い下限)
-    const dist2 = (T) => {
-        const d = new Int8Array(40320*24).fill(-1);
-        let fr = [];
-        for (const k of set) {
-            const x = Math.floor(k/24/40320), e1 = Math.floor(k/24)%40320, e2 = k%24;
-            const i = (T==FIN_CT ? x : e1)*24+e2;
-            if (d[i]<0) { d[i] = 0; fr.push(i); }
+    const dist2 = T => {
+        const d = new Int8Array(40320*24).fill(-1), Q2 = new Int32Array(40320*24);
+        let h = 0, t = 0;
+        for (let q=0; q<tail; q++) {
+            const x = Q[q];
+            const i = (T==FIN_CT ? K.list[x/nA|0] : A.list[(x/24|0)%A.list.length])*24+x%24;
+            if (d[i]<0) { d[i] = 0; Q2[t++] = i; }
         }
-        for (let k=1; fr.length; k++) {
-            const nf = [];
-            for (const i of fr) {
-                const x = (i/24)|0, e2 = i%24;
-                for (let mi=0; mi<NM; mi++) {
-                    const j = T[mi][x]*24+FIN_E2T[mi][e2];
-                    if (d[j]<0) { d[j] = k; nf.push(j); }
-                }
+        while (h<t) {
+            const i = Q2[h++], x = i/24|0, e2 = i%24, k = d[i]+1;
+            for (let mi=0; mi<NM; mi++) {
+                const j = T[mi][x]*24+FIN_E2T[mi][e2];
+                if (d[j]<0) { d[j] = k; Q2[t++] = j; }
             }
-            fr = nf;
         }
         return d;
     };
-    HTRB = {set, key, cs, e1s, e2s, cd: dist(40320, FIN_CT, cs), ad: dist(40320, FIN_E1T, e1s), bd: dist(24, FIN_E2T, e2s), cbd: dist2(FIN_CT), abd: dist2(FIN_E1T)};
+    HTRB = {has, cbd: dist2(FIN_CT), abd: dist2(FIN_E1T)};
     return HTRB;
 }
 const BRK_CACHE = new Map();
@@ -3720,7 +3632,7 @@ function htrBreaking(scramble, dr, finishNormal, cur) {
     // 最短の HTR の手数 hOpt を先に求め、hOpt+1 手までの HTR だけを調べる(長い HTR は数が多く、breaking でも短くなりにくい)
     let L = 0, found = false, onlyFind = true;
     const f = (c, a, b, depth, prev) => {
-        if (depth>0 && H.cs[c] && H.e1s[a] && H.e2s[b] && H.set.has(H.key(c, a, b))) {
+        if (depth>0 && H.has(c, a, b)) {
             if (onlyFind) found = true;
             else tryHTR(path.slice());
             return;
@@ -3738,7 +3650,7 @@ function htrBreaking(scramble, dr, finishNormal, cur) {
         }
     };
     // DR の時点ですでに HTR なら、そのまま breaking だけ
-    if (H.set.has(H.key(c2.C, c2.E1, c2.E2))) {
+    if (H.has(c2.C, c2.E1, c2.E2)) {
         tryHTR([]);
         return best;
     }
@@ -3794,6 +3706,19 @@ function deepInit() {
         }
         fr = nf;
     }
+    // HTR になったあとは half turn だけなので、half turn だけでの距離を使う(より強い下限。届かないものは 99)
+    const cdH = new Int8Array(40320).fill(99);
+    fr = [...goals].filter(([, g]) => g.k%2==0).map(([c]) => c);
+    for (const c of fr) cdH[c] = 0;
+    for (let d=1; fr.length; d++) {
+        const nf = [];
+        for (const c of fr) for (let mi=0; mi<FIN_MOVES.length; mi++) {
+            if (FIN_MOVES[mi][1]!="2") continue;
+            const y = FIN_CT[mi][c];
+            if (cdH[y]==99) { cdH[y] = d; nf.push(y); }
+        }
+        fr = nf;
+    }
     // 各スライスのエッジ(面の番号)。スライスで動き、向かい合う2面の回転でもその場に残らないエッジ
     const cls = {};
     for (const X of ["E", "M", "S"]) {
@@ -3801,8 +3726,26 @@ function deepInit() {
         for (let i=0; i<30; i++) if (ids[i]%9!=4 && SL[X][i]!=i) a.push(i);
         cls[X] = a;
     }
-    DEEP = {T, ids, pos, P, SL, goals, cd, cls, H1: new Int32Array(30).map((_, i) => Math.imul(i+1, 0x9E3779B1)|1)};
+    DEEP = {T, ids, pos, P, SL, id: Uint8Array.from({length: 30}, (_, i) => i), goals, cd, cdH, cls, H1: new Int32Array(30).map((_, i) => Math.imul(i+1, 0x9E3779B1)|1)};
     return DEEP;
+}
+// コーナーが(持ち替えを除いて)そろっている盤面 C について、エッジとセンターもそろったときの配置。そろっていなければ null
+let D_ROTS = null;
+function solvedFrame(C) {
+    if (!D_ROTS) {
+        const D = deepInit(), T = Cube.moveTable;
+        const cs = Cube.CORNER_STICKERS.flat();
+        D_ROTS = {cs, map: new Map()};
+        for (const a of ["", "x", "x2", "x'", "z", "z'"]) for (const b of ["", "y", "y2", "y'"]) {
+            let t = [...Array(54).keys()];
+            for (const r of [a, b]) if (r) t = Cube.composite([t, T[r]]);
+            const q = new Cube();
+            D_ROTS.map.set(cs.map(i => q.C[t[i]]).join(""), Uint8Array.from(D.ids.map(v => D.pos[t[v]])));
+        }
+    }
+    let k = "";
+    for (const i of D_ROTS.cs) k += C[i];
+    return D_ROTS.map.get(k) || null;
 }
 const dComp = (a, b, o) => { for (let i=0; i<30; i++) o[i] = a[b[i]]; return o; };
 const dInv = a => { const o = new Uint8Array(30); for (let i=0; i<30; i++) o[a[i]] = i; return o; };
@@ -3813,101 +3756,177 @@ function dHash(a) {
     return h|0;
 }
 const D_HB = 15, D_HM = (1<<D_HB)-1;
-const dHead = new Int32Array(1<<D_HB), dNext = new Int32Array(1<<16), dKey = new Int32Array(1<<16);
-const dPA = new Int16Array(1<<16), dPB = new Int16Array(1<<16);
+const dHead = new Int32Array(1<<D_HB);
+
+// エッジ12個とセンター2個のステッカーを見れば、30枚全部が決まる(残りは同じピースの裏側と反対側のセンター)。
+//  ハッシュは「場所ごと・値ごとの乱数の和」。組み合わせた配置のハッシュを、配列を作らずに直接計算できる
+const D_NR = 14;
+let D_REP = null, D_Z = null;
+function dRepInit() {
+    const D = deepInit();
+    D_REP = Uint8Array.from([...Cube.EDGE_STICKERS.map(p => D.pos[p[0]]), D.pos[4], D.pos[22]]);
+    D_Z = new Int32Array(D_NR*30);
+    let x = 0x2545F491;
+    for (let i=0; i<D_Z.length; i++) { x ^= x<<13; x ^= x>>>17; x ^= x<<5; D_Z[i] = x|0; }
+}
+let dNextL = new Int32Array(1<<16), dKeyL = new Int32Array(1<<16), dPAL = new Int16Array(1<<16), dPBL = new Int16Array(1<<16), dCostL = new Int8Array(1<<16);
 
 // スケルトン W(面の回転の列)に、軸 axes のスライスを最大4つ入れて、limit 手以内で解く最短を探す
-function deepInsertInto(D, scramble, Sinv, W, goal, axes, limit) {
-    const n = W.length;
-    // A[i] = W の最初の i 手
-    const A = [Uint8Array.from({length: 30}, (_, i) => i)];
-    for (const m of W) A.push(dComp(A[A.length-1], D.P[m], new Uint8Array(30)));
-    const slack = limit-n;
+//  g1 g2 = Q g4^-1 g3^-1 の両側を突き合わせる(gk = k 番目のインサートを解全体の先頭に直したもの)
+function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
+    if (!D_REP) dRepInit();
+    const n = W.length, slack = limit-n;
     if (slack<-2) return null;
-    // 1つのインサート: 解全体の先頭に直したもの g = A x A^-1
-    const singles = [], seen = new Map();
+    const codes = Uint8Array.from(W, mvCode);
+    // A = W の最初の i 手
+    let A = D.id;
+    const sA = [], sI = [], sPos = [], sId = [], sAx = [], sCost = [];
+    const seen = new Map(), one = [0, 0];
     for (let i=0; i<=n; i++) {
-        const Ai = dInv(A[i]);
+        const Ai = dInv(A);
         for (const X of axes) for (const k of ["", "2", "'"]) {
-            const g = dComp(dComp(A[i], D.SL[X+k], new Uint8Array(30)), Ai, new Uint8Array(30));
+            const g = dComp(dComp(A, D.SL[X+k], new Uint8Array(30)), Ai, new Uint8Array(30));
             const h = dHash(g);
-            if (seen.get(h)===i-1 || seen.get(h)===i) { seen.set(h, i); continue; }   // 平行な手をはさんだだけの同じもの
+            const last = seen.get(h);
             seen.set(h, i);
-            singles.push({i, x: X+k, X, g});
+            if (last===i-1 || last===i) continue;         // 平行な手をはさんだだけの同じもの
+            one[0] = i; one[1] = SLICE_ID[X+k];
+            const cost = insertedLength(codes, one, 1)-n;
+            if (cost>slack+2) continue;
+            sA.push(g); sI.push(dInv(g)); sPos.push(i); sId.push(one[1]); sAx.push(X); sCost.push(cost);
         }
+        if (i<n) A = dComp(A, D.P[W[i]], new Uint8Array(30));
     }
-    const len = ins => expandInsertions(W, ins).length;
-    const keep = [];
-    for (const s of singles) {
-        s.cost = len([{pos: s.i, move: s.x}])-n;
-        if (s.cost<=slack+2) keep.push(s);
-    }
-    const m = keep.length;
+    const m = sA.length, Z = D_Z, R = D_REP, NR = D_NR;
     // 目標: g1 g2 g3 g4 = Q = S^-1 rot W^-1
-    const Q = dComp(dComp(Sinv, goal.rot, new Uint8Array(30)), dInv(A[n]), new Uint8Array(30));
+    const Q = dComp(dComp(Sinv, rot, new Uint8Array(30)), dInv(A), new Uint8Array(30));
+    // 見るステッカーだけを取り出しておく
+    const gR = new Uint8Array(m*NR), iR = new Uint8Array(m*NR);
+    for (let a=0; a<m; a++) for (let r=0; r<NR; r++) { gR[a*NR+r] = sA[a][R[r]]; iR[a*NR+r] = sI[a][R[r]]; }
+    const hashOf = (g, x, o) => { let h = 0; for (let r=0; r<NR; r++) h = h+Z[r*30+g[x[o+r]]]|0; return h; };
     let best = null, bestLen = limit+1;
-    const tryIns = list => {
-        const ins = list.map(s => ({pos: s.i, move: s.x}));
-        const sol = expandInsertions(W, ins);
-        if (sol.length<bestLen) {
-            if (!isSolvedBy(scramble, sol)) return;
-            bestLen = sol.length;
-            best = {insert: ins, solution: sol};
+    const flat = [0, 0, 0, 0, 0, 0, 0, 0];
+    const tryIns = (a, b, c, d) => {
+        let k = 0;
+        for (const v of [a, b, c, d]) if (v>=0) { flat[k*2] = sPos[v]; flat[k*2+1] = sId[v]; k++; }
+        const len = insertedLength(codes, flat, k);
+        if (all ? len>limit : len>=bestLen) return;
+        const NAMES = Object.keys(SLICE_ID);
+        const ins = [];
+        for (let q=0; q<k; q++) ins.push({pos: flat[q*2], move: NAMES[flat[q*2+1]]});
+        if (all) {
+            all.push({insert: ins, solution: expandInsertions(W, ins)});
+            return;
         }
+        bestLen = len;
+        best = ins;
     };
-    const same = (a, b) => { for (let i=0; i<30; i++) if (a[i]!=b[i]) return false; return true; };
     // 左側: 0〜2個
     dHead.fill(-1);
-    let cnt = 0;
-    const add = (h, a, b) => {
-        if (cnt>=65535) return;
-        dKey[cnt] = h; dPA[cnt] = a; dPB[cnt] = b;
-        dNext[cnt] = dHead[h&D_HM]; dHead[h&D_HM] = cnt++;
+    let cnt = 0, minPair = 99;
+    const add = (h, a, b, cost) => {
+        if (cnt>=dKeyL.length) {
+            const grow = T => { const t = new T.constructor(T.length*2); t.set(T); return t; };
+            dNextL = grow(dNextL); dKeyL = grow(dKeyL); dPAL = grow(dPAL); dPBL = grow(dPBL); dCostL = grow(dCostL);
+        }
+        dKeyL[cnt] = h; dPAL[cnt] = a; dPBL[cnt] = b; dCostL[cnt] = cost;
+        dNextL[cnt] = dHead[h&D_HM]; dHead[h&D_HM] = cnt++;
     };
-    const buf = new Uint8Array(30), buf2 = new Uint8Array(30), buf3 = new Uint8Array(30);
-    add(dHash(A[0]), -1, -1);
+    add(hashOf(D.id, R, 0), -1, -1, 0);
     for (let a=0; a<m; a++) {
-        add(dHash(keep[a].g), a, -1);
+        const ga = sA[a];
+        add(hashOf(D.id, gR, a*NR), a, -1, sCost[a]);
+        const room = slack+2-sCost[a], pa = sPos[a], xa = sAx[a];
         for (let b=a+1; b<m; b++) {
-            const x = keep[a], y = keep[b];
-            if (x.i==y.i && x.X==y.X) continue;
-            if (x.cost+y.cost>slack+2) continue;
-            add(dHash(dComp(x.g, y.g, buf)), a, b);
+            if (sCost[b]>room || sPos[b]==pa && sAx[b]==xa) continue;
+            const c = sCost[a]+sCost[b];
+            if (c<minPair) minPair = c;
+            const o = b*NR;
+            let h = 0;
+            for (let r=0, z=0; r<NR; r++, z+=30) h = h+Z[z+ga[gR[o+r]]]|0;
+            add(h, a, b, c);
         }
     }
-    const inv = keep.map(s => dInv(s.g));
-    const look = (q, c, d) => {
-        const h = dHash(q);
-        const cc = (c>=0 ? keep[c].cost : 0)+(d>=0 ? keep[d].cost : 0);
-        for (let e=dHead[h&D_HM]; e>=0; e=dNext[e]) {
-            if (dKey[e]!=h) continue;
-            const a = dPA[e], b = dPB[e];
+    // 右側。q = Q g4^-1 (g3^-1)
+    const look = (g, x, o, h, c, d, cc) => {
+        for (let e=dHead[h&D_HM]; e>=0; e=dNextL[e]) {
+            if (dKeyL[e]!=h) continue;
+            const a = dPAL[e], b = dPBL[e];
             // 4つより少ないときは左側だけで数える(同じものを2度数えない)
-            if (c>=0 && b<0) continue;
-            const last = b;
-            if (c>=0 && (last>c)) continue;
-            const cost = cc+(a>=0 ? keep[a].cost : 0)+(b>=0 ? keep[b].cost : 0);
-            if (n+cost>bestLen) continue;                 // 隣り合うインサートで1手ぶん縮む余裕を見る
-            const g = a<0 ? A[0] : b<0 ? keep[a].g : dComp(keep[a].g, keep[b].g, buf3);
-            if (!same(g, q)) continue;
-            tryIns([a, b, c, d].filter(v => v>=0).map(v => keep[v]));
+            if (d>=0 && (b<0 || b>=(c>=0 ? c : d))) continue;
+            if (n+cc+dCostL[e]>bestLen) continue;                 // 隣り合うインサートで1手ぶん縮む余裕を見る
+            const ga = a<0 ? D.id : sA[a];
+            let ok = true;
+            for (let r=0; r<NR && ok; r++) ok = g[x[o+r]]==(b<0 ? ga[R[r]] : ga[gR[b*NR+r]]);
+            if (ok) tryIns(a, b, c, d);
         }
     };
-    look(Q, -1, -1);
+    look(Q, R, 0, hashOf(Q, R, 0), -1, -1, 0);
+    const Qd = new Uint8Array(30);
     for (let d=0; d<m; d++) {
-        dComp(Q, inv[d], buf);
-        look(buf, d, -1);
+        const cd = sCost[d];
+        if (n+cd+minPair<=bestLen) look(Q, iR, d*NR, hashOf(Q, iR, d*NR), -1, d, cd);
+        dComp(Q, sI[d], Qd);
+        const pd = sPos[d], xd = sAx[d];
         for (let c=0; c<d; c++) {
-            const x = keep[c], y = keep[d];
-            if (x.i==y.i && x.X==y.X) continue;
-            if (x.cost+y.cost>slack+2) continue;
-            look(dComp(buf, inv[c], buf2), c, d);
+            const cc = cd+sCost[c];
+            if (cc>slack+2 || n+cc+minPair>bestLen || sPos[c]==pd && sAx[c]==xd) continue;
+            const o = c*NR;
+            let h = 0;
+            for (let r=0, z=0; r<NR; r++, z+=30) h = h+Z[z+Qd[iR[o+r]]]|0;
+            if (dHead[h&D_HM]>=0) look(Qd, iR, o, h, c, d, cc);
         }
     }
-    return best;
+    return best ? {insert: best, solution: expandInsertions(W, best)} : null;
+}
+
+// 入力されたスケルトン(コーナーがそろい、1つか2つのスライスだけが残っている形)に、スライスを最大4つ入れて解く方法を並べる
+function insertFinder(scramble, normal, inverse) {
+    const D = deepInit();
+    const W = simplifyMoves([...normal, ...reverse(inverse)]);
+    if (W.length>30) return {error: "long"};
+    const c = new Cube();
+    for (const m of [...scramble, ...W]) c.move(m);
+    sliceState(c.C, "E");                                     // 向きの表を作る
+    const F = SLICE_FRAMES.get(SLICE_FRAMES.cs.map(i => c.C[i]).join(""));
+    if (!F) return {error: "corner"};
+    // コーナーに合わせてそろった向きと、その持ち替え
+    const rot = solvedFrame(c.C);
+    const left = {}, bad = [];
+    for (const X of ["E", "M", "S"]) {
+        left[X] = sliceState(c.C, X);
+        if (!left[X] || left[X].type!="t") bad.push(X);
+    }
+    const centerOff = [...Array(6).keys()].some(f => c.C[f*9+4]!=F[f*9+4]);
+    if (bad.length==0 && !centerOff) return {done: true, skeleton: W, left, solution: W};
+    // DR の途中に入れたスライスは最後には別の層に散らばるので、軸は決めつけずに2つの組をすべて試す
+    const pairs = [["E", "M"], ["E", "S"], ["M", "S"]];
+    let S = Uint8Array.from({length: 30}, (_, i) => i);
+    for (const m of scramble) S = dComp(S, D.P[m], new Uint8Array(30));
+    const seen = new Set(), res = [];
+    for (const extra of [1, 3, 5]) {
+        const all = [];
+        for (const axes of pairs) deepInsertInto(D, dInv(S), W, rot, axes, W.length+extra, all);
+        for (const x of all) {
+            const k = x.solution.join(" ")+"|"+x.insert.map(i => i.pos+i.move).join();
+            if (!seen.has(k)) { seen.add(k); res.push(x); }
+        }
+        if (res.length>=8) break;
+    }
+    // 同じ解になる入れ方は、インサートの少ないものを1つだけ
+    const bySol = new Map();
+    for (const x of res) {
+        const k = x.solution.join(" "), y = bySol.get(k);
+        if (!y || x.insert.length<y.insert.length) bySol.set(k, x);
+    }
+    const items = [...bySol.values()].sort((a, b) => a.solution.length-b.solution.length || a.insert.length-b.insert.length).slice(0, 40)
+        .map(x => { const insert = markInsertions(x.insert); return {insert, solution: x.solution, vr: vrInfo(scramble, W, insert)}; });
+    return {skeleton: W, left, bad, centerOff, items, total: bySol.size};
 }
 
 // 1つの DR について、cur 手より短い解をインサートで探す。必ず HTR を作ってから LS / Double Slice に進む
+// 調べ終えたスケルトン(軸ごと)→ 何手以内を探して見つからなかったか。違う DR から同じスケルトンになることが多い
+let DEEP_TRIED = new Map();
 function deepSearch(scramble, dr, cur, deadline) {
     const D = deepInit(), H = htrbInit();
     const rzp = dr.rzp, eo = rzp.eo, axis = dr.axis;
@@ -3917,73 +3936,81 @@ function deepSearch(scramble, dr, cur, deadline) {
     const fx = m => fixAxisMove(axis, m);
     const ufx = m => XD_UNFIX[axis][m[0]]+m.slice(1);
     // DR 軸を U/D にそろえた向きで計算する
-    const fScr = scramble.map(fx), fN = N.map(fx), fIrev = Irev.map(fx);
+    const fScr = fixedScramble(scramble, axis), fN = N.map(fx), fIrev = Irev.map(fx);
     const cube = new Cube();
-    for (const m of fIrev) cube.move(m);
-    for (const m of fScr) cube.move(m);
-    for (const m of fN) cube.move(m);
+    for (const m of fIrev) cube.apply(m);
+    cube.run(fScr);
+    for (const m of fN) cube.apply(m);
     const c2 = new Cube2(cube);
-    let Sp = Uint8Array.from({length: 30}, (_, i) => i);
-    for (const m of fScr) Sp = dComp(Sp, D.P[m], new Uint8Array(30));
-    const Sinv = dInv(Sp);
+    const Sinv = dInv(dScramble(fScr));
     const pre = simplifyMoves([...fN, ...fIrev]).length;
-    let limit = cur-1, best = null, nodes = 0, tried = 0;
-    const path = [];
-    const c0 = D.cd[c2.C];
+    let limit = cur-1, best = null, nodes = 0;
+    const NM = FIN_MOVES.length;
+    const path = new Int8Array(40);
+    const cN = fN.map(mvCode), cI = fIrev.map(mvCode), cM = FIN_MOVES.map(mvCode);
+    const buf = new Uint8Array(128);
+    // X の前の盤面 = I^-1 S N
+    let stP = D.id;
+    for (const m of fIrev) stP = dComp(stP, D.P[m], new Uint8Array(30));
+    stP = dComp(stP, dScramble(fScr), new Uint8Array(30));
+    for (const m of fN) stP = dComp(stP, D.P[m], new Uint8Array(30));
     const firstBan = N.length>0 ? fx(N[N.length-1])[0] : "";
     let cut = -1;                 // 初めて HTR になったときの手数(まだなら -1)
-    const leaf = c => {
-        const X = path.map(mi => FIN_MOVES[mi]);
-        const W = simplifyMoves([...fN, ...X, ...fIrev]);
-        if (W.length>limit+1) return;
+    let st = new Uint8Array(30), q = new Uint8Array(30);
+    const leaf = (c, depth) => {
+        let k = 0;
+        for (const x of cN) buf[k++] = x;
+        for (let i=0; i<depth; i++) buf[k++] = cM[path[i]];
+        for (const x of cI) buf[k++] = x;
+        k = simplifyCodes(buf, k);
+        if (k>limit+1) return;
         // 残りのエッジが、どのスライスにあるか(X の後の盤面を、コーナーの向きに合わせて見る)
-        const goal = D.goals.get(c);
-        let q = new Uint8Array(30);
-        // X の後の盤面 = I^-1 S N X。そろった向き rot と比べる
-        let st = Uint8Array.from(stP);
-        for (const m of X) { dComp(st, D.P[m], q); const t = st; st = q; q = t; }
+        const goal = D.goals.get(c), rot = goal.rot;
+        st.set(stP);
+        for (let i=0; i<depth; i++) { dComp(st, D.P[FIN_MOVES[path[i]]], q); const t = st; st = q; q = t; }
         const bad = [];
-        for (const x of ["E", "M", "S"]) if (D.cls[x].some(i => st[i]!=goal.rot[i])) bad.push(x);
+        for (const x of ["E", "M", "S"]) if (D.cls[x].some(i => st[i]!=rot[i])) bad.push(x);
         if (bad.length>2) return;
         const axes = bad.slice();
         // センターのずれ(持ち替え)は、その軸のスライスを入れないと戻らない
         if (goal.k%2==1 && !axes.includes("E")) axes.push("E");
         if (axes.length==0 && (goal.k || goal.flip)) axes.push("E");
         if (axes.length>2) return;
-        tried++;
-        const r = deepInsertInto(D, fScr, Sinv, W, goal, axes, limit);
+        let key = axis+axes.join("");
+        for (let i=0; i<k; i++) key += String.fromCharCode(64+buf[i]);
+        if (DEEP_TRIED.get(key)>=limit) return;
+        const W = [];
+        for (let i=0; i<k; i++) W.push(mvName(buf[i]));
+        const r = deepInsertInto(D, Sinv, W, rot, axes, limit);
         if (r) {
             limit = r.solution.length-1;
-            best = {X, W, cut, ins: r.insert, solution: r.solution, bad: bad.length ? bad : axes};
+            best = {X: Array.from(path.subarray(0, depth), mi => FIN_MOVES[mi]), W, cut, ins: r.insert, solution: r.solution, bad: bad.length ? bad : axes};
+        } else {
+            DEEP_TRIED.set(key, limit);
         }
     };
-    let stP = Uint8Array.from({length: 30}, (_, i) => i);
-    for (const m of [...fIrev, ...fScr, ...fN]) stP = dComp(stP, D.P[m], new Uint8Array(30));
-    const NM = FIN_MOVES.length;
     let L = 0;
-    const isHTR = (c, a, b) => H.cs[c] && H.e1s[a] && H.e2s[b] && H.set.has(H.key(c, a, b));
+    const HALF = FIN_MOVES.map(m => m[1]=="2"), BAN = FIN_MOVES.map(m => m[0]==firstBan);
+    const {cd, cdH} = D, {cbd, abd} = H;
     const f = (c, a, b, depth, prev) => {
         if (nodes>DEEP_NODES) return;
         nodes++;
         // HTR になったら、そのあとは half turn だけ
-        const enter = cut<0 && isHTR(c, a, b);
+        const enter = cut<0 && cbd[c*24+b]==0 && abd[a*24+b]==0 && H.has(c, a, b);
         if (enter) cut = depth;
         if (depth==L) {
-            if (cut>=0 && D.cd[c]==0) leaf(c);
-        } else if (depth+Math.max(D.cd[c], cut<0 ? Math.max(H.cbd[c*24+b], H.abd[a*24+b]) : 0)<=L) {
+            if (cut>=0 && cdH[c]==0) leaf(c, depth);
+        } else if (depth+(cut<0 ? Math.max(cd[c], cbd[c*24+b], abd[a*24+b]) : cdH[c])<=L) {
             const base = prev*NM;
             for (let mi=0; mi<NM; mi++) {
-                if (!FIN_ALLOW[base+mi]) continue;
-                if (cut>=0 && FIN_MOVES[mi][1]!="2") continue;
-                if (depth==0 && FIN_MOVES[mi][0]==firstBan) continue;
-                path.push(mi);
+                if (!FIN_ALLOW[base+mi] || cut>=0 && !HALF[mi] || depth==0 && BAN[mi]) continue;
+                path[depth] = mi;
                 f(FIN_CT[mi][c], FIN_E1T[mi][a], FIN_E2T[mi][b], depth+1, mi);
-                path.pop();
             }
         }
         if (enter) cut = -1;
     };
-    for (L=c0; pre+L<=limit+3 && nodes<=DEEP_NODES && Date.now()<deadline; L++) f(c2.C, c2.E1, c2.E2, 0, NM);
+    for (L=D.cd[c2.C]; pre+L<=limit+3 && nodes<=DEEP_NODES && Date.now()<deadline; L++) f(c2.C, c2.E1, c2.E2, 0, NM);
     if (!best) return null;
     // 元の向きに戻す(スライスは面に合わせて名前と向きが変わる)
     const X = best.X.map(ufx);
@@ -3993,7 +4020,7 @@ function deepSearch(scramble, dr, cur, deadline) {
     if (solution.length!=best.solution.length || !isSolvedBy(scramble, solution)) return null;
     const htrMoves = X.slice(0, best.cut), dsMoves = X.slice(best.cut);
     return {
-        htrMoves, dsMoves, skeleton, insert, solution,
+        htrMoves, dsMoves, skeleton, insert, solution, vr: vrInfo(scramble, skeleton, insert),
         slices: best.bad.map(x => deepUnfixSlice(axis, x)[0]).sort(),
         htrTotal: simplifyMoves([...N, ...htrMoves, ...Irev]).length,
         skTotal: skeleton.length,
@@ -4008,7 +4035,7 @@ function eoEquivalence(eos) {
     const inHTR = cube => {
         if (!htrAligned(cube.C)) return false;
         const c = new Cube2(cube);
-        return H.set.has(H.key(c.C, c.E1, c.E2));
+        return H.has(c.C, c.E1, c.E2);
     };
     // U/D 軸の DR か(面の順は U L F R B D。E 層のエッジの向きも見る)
     const inDR = C => {
@@ -4055,15 +4082,15 @@ function eoEquivalence(eos) {
 }
 
 let DEEP_NODES = 60000;
-let deepList = null;
+let finishLog = null;      // 見つかった finish(広域探索とインサート探索で使う)
 // 見つかった DR を、短い順に浅く → 残りの時間で上位を深く調べる。短くなったものは finish を差し替えて送り直す
-function deepRun(scramble, finishes, budget, moveFilter) {
+function deepRun(scramble, finishes, budget, moveFilter, known) {
     const t0 = Date.now(), deadline = t0+budget;
     const items = finishes.filter(f => f.stages).map(f => ({f, t: routeMoveTotals(f, f.dr).fin}));
     let improved = 0, checked = 0;
     const seen = new Set();
     // [調べる量, 件数の上限, 最短から何手差までを見るか]
-    for (const [nodes, max, gap] of [[5000, 150, 6], [60000, Infinity, 3], [5000, Infinity, 99]]) {
+    for (const [nodes, max, gap] of [[5000, 150, 6], [60000, Infinity, 3], [5000, Infinity, 5]]) {
         items.sort((a, b) => a.t-b.t);
         const top = items.length ? items[0].t : 0;
         let i = 0;
@@ -4081,7 +4108,8 @@ function deepRun(scramble, finishes, budget, moveFilter) {
             if (!passMoveFilter(it.f, it.f.dr, moveFilter)) { it.f.stages.deep = old; continue; }
             it.t = r.solution.length;
             improved++;
-            post({type: "finish", finish: it.f, update: true});
+            if (!it.f.hidden) post({type: "finish", finish: it.f, update: true});
+            else if (it.t<=Math.min(top, ...items.map(x => x.t))+WIDE_SHOW) showRoute(scramble, it.f, known);
         }
     }
     return {improved, checked, total: items.length};
@@ -4335,6 +4363,10 @@ function analyzeFinish(scramble, dr, finishNormal) {
         if (err!=="done") lsx = null;
     }
 
+    if (lsx && lsx.insert) {
+        try { lsx.vr = vrInfo(scramble, lsx.skeleton, lsx.insert); } catch (err) { lsx.vr = null; }
+    }
+
     // HTR breaking: HTR の後を、half turn だけでなく quarter turn も使って(例: R L U2 L R')短く解く
     let breaking = null;
     if (HTR_BREAKING) {
@@ -4405,53 +4437,100 @@ function passMoveFilter(finish, dr, f) {
     return true;
 }
 
+// 軸を U/D に向けたスクランブル(軸ごとに1回だけ作る)
+const FIXED_SCR = new WeakMap();
+function fixedScramble(scramble, axis) {
+    let e = FIXED_SCR.get(scramble);
+    if (!e) FIXED_SCR.set(scramble, e = {});
+    return e[axis] || (e[axis] = scramble.map(m => fixAxisMove(axis, m)));
+}
+// finish 探索の開始状態。前後の手と同じ面の half turn(first / last)を足したものも含めて最大4通り。
+//  DR に1回だけ作って使い回す(non-EDH では同じ DR を深さを変えて何度も探す)
+const FIN_STARTS = new WeakMap();
+function finishStarts(scramble, dr) {
+    let out = FIN_STARTS.get(dr);
+    if (out) return out;
+    const T = stickerTables(), MT = T.MT, ax = T.axis[dr.axis], S = fixedScrambleTable(scramble, dr.axis);
+    const {eo} = dr.rzp, rzp = dr.rzp;
+    const N = T.N, I = T.I;
+    let n = 0, k = 0;
+    for (const a of [eo.normal, rzp.normal, dr.normal]) for (const m of a) N[n++] = ax[mvCode(m)];
+    for (const a of [eo.inverse, rzp.inverse, dr.inverse]) for (const m of a) I[k++] = ax[mvCode(m)];
+    // 盤面 = (inverse の逆手順) → スクランブル → normal。場所 s にあるステッカーが、そろった盤面のどこのものかを後ろからたどる
+    const P = T.P;
+    for (let q=0; q<20; q++) {
+        let p = T.slots[q];
+        for (let i=n-1; i>=0; i--) p = MT[N[i]*54+p];
+        p = S[p];
+        for (let i=0; i<k; i++) p = MT[(I[i]&28|4-(I[i]&3))*54+p];
+        // DR なら U/D 面には U/D のステッカー、E 層の F/B 面には F/B のステッカーがある。違えば DR ではない(finish はない)
+        if (T.main[p]!=(q<16 ? 1 : 2)) {
+            FIN_STARTS.set(dr, out = []);
+            return out;
+        }
+        P[q] = p;
+    }
+    const at = pre => {
+        const w = T.piece, id = pre<0 ? null : pre*54;
+        let c = 0, e1 = 0, e2 = 0;
+        for (let q=0; q<7; q++) c = c<<3|w[id===null ? P[q] : MT[id+P[q]]];
+        for (let q=8; q<15; q++) e1 = e1<<3|w[id===null ? P[q] : MT[id+P[q]]];
+        for (let q=16; q<20; q++) e2 = e2<<2|w[id===null ? P[q] : MT[id+P[q]]];
+        return {C: Cube2.permIndex[c], E1: Cube2.permIndex[e1], E2: T.idx4[e2]};
+    };
+    // 順番は (first なし, last なし), (なし, あり), (あり, なし), (あり, あり)
+    const last = k>0 ? I[k-1]&28|2 : -1, first = n>0 ? N[n-1]&28|2 : -1;
+    const A = [{last: "", c: at(-1)}];
+    if (last>=0) A.push({last: mvName(last), c: at(last)});
+    out = A.map(({last, c}) => ({first: "", last, C: c.C, E1: c.E1, E2: c.E2}));
+    if (first>=0) {
+        const name = mvName(first), mi = FIN_MOVES.indexOf(name);
+        // 前の手が DR 軸以外の面でも half turn は DR を保つので、必ず FIN_MOVES にある
+        for (const {last, c} of A) out.push({first: name, last, C: FIN_CT[mi][c.C], E1: FIN_E1T[mi][c.E1], E2: FIN_E2T[mi][c.E2]});
+    }
+    out.banFace = n>0 ? mvName(N[n-1])[0] : "";
+    FIN_STARTS.set(dr, out);
+    return out;
+}
+let STICKER_T = null;
+function stickerTables() {
+    if (STICKER_T) return STICKER_T;
+    // MT[手の番号*54 + i] = 手のあと i にあるステッカーが、手の前にいた場所
+    const MT = new Uint8Array(24*54);
+    for (let f=0; f<6; f++) for (let a=1; a<4; a++) MT.set(Cube.moveTable[mvName(f*4+a)], (f*4+a)*54);
+    const axis = {};
+    for (const a of XD_AXES) {
+        axis[a] = new Uint8Array(24);
+        for (let f=0; f<6; f++) for (let k=1; k<4; k++) axis[a][f*4+k] = mvCode(fixAxisMove(a, mvName(f*4+k)));
+    }
+    // Cube2 と同じ番号の、コーナー8・U/D 層のエッジ8・E 層のエッジ4の場所(U/D 面、E 層は F/B 面のステッカー)
+    const cor = [[0, 9, 38], [2, 36, 29], [6, 18, 11], [8, 27, 20], [45, 17, 24], [47, 26, 33], [51, 44, 15], [53, 35, 42]];
+    const e1 = [[1, 37], [3, 10], [5, 28], [7, 19], [46, 25], [48, 16], [50, 34], [52, 43]];
+    const e2 = [[41, 12], [21, 14], [23, 30], [39, 32]];
+    const piece = new Uint8Array(54);
+    for (const g of [cor, e1, e2]) g.forEach((p, i) => p.forEach(x => { piece[x] = i; }));
+    // 1 = U/D 面のコーナー・エッジ、2 = E 層のエッジの F/B 面、0 = それ以外の向き
+    const main = new Uint8Array(54);
+    for (const p of [...cor, ...e1]) main[p[0]] = 1;
+    for (const p of e2) main[p[0]] = 2;
+    const idx4 = new Uint8Array(256);
+    for (let p=0; p<24; p++) { const v = index2perm4(p); idx4[v[0]<<6|v[1]<<4|v[2]<<2|v[3]] = p; }
+    STICKER_T = {MT, axis, piece, main, idx4, slots: [...cor, ...e1, ...e2].map(p => p[0]), N: new Uint8Array(64), I: new Uint8Array(64), P: new Uint8Array(20)};
+    return STICKER_T;
+}
+function fixedScrambleTable(scramble, axis) {
+    const S = fixedScramble(scramble, axis);
+    return S.table || (S.table = Uint8Array.from(Cube.makeTable(S)));
+}
+
+// DR から最短の finish を探す(反復深化)。最短の中で最初に見つかったものを返す
 function searchFinish(scramble, dr, maxDepth) {
-    // 動きを axis 軸をU/Dに向けるように変更。
-    function fixAxis(axis, m) {
-        const T = {
-            "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
-            "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
-            "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
-        }
-        return T[axis][m[0]]+m.substr(1);
-    }
-
-    function unfixAxis(axis, m) {
-        const T = {
-            "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
-            "F/B": {"F": "D", "B": "U", "R": "R", "L": "L", "U": "F", "D": "B"},
-            "R/L": {"F": "F", "B": "B", "R": "D", "L": "U", "U": "R", "D": "L"},
-        }
-        return T[axis][m[0]]+m.substr(1);
-    }
-
-    const normal = [];
-    for (let m of dr.rzp.eo.normal) {
-        normal.push(fixAxis(dr.axis, m));
-    }
-    for (let m of dr.rzp.normal) {
-        normal.push(fixAxis(dr.axis, m));
-    }
-    for (let m of dr.normal) {
-        normal.push(fixAxis(dr.axis, m));
-    }
-
-    const inverse = [];
-    for (let m of dr.rzp.eo.inverse) {
-        inverse.push(fixAxis(dr.axis, m));
-    }
-    for (let m of dr.rzp.inverse) {
-        inverse.push(fixAxis(dr.axis, m));
-    }
-    for (let m of dr.inverse) {
-        inverse.push(fixAxis(dr.axis, m));
-    }
-
+    const starts = finishStarts(scramble, dr);
     // 最初の1手で回せない面(前のステップの最後と同じ面)。
-    const firstBanFace = normal.length>0 ? normal[normal.length-1][0] : "";
+    const firstBanFace = starts.banFace;
     const NM = FIN_MOVES.length;
     const path = new Int8Array(32);
-    const CT = FIN_CT, E1T = FIN_E1T, E2T = FIN_E2T, CTab = finishCornerTable, ETab = finishEdgeTable, CETab = finishCornerE2Table;
+    const CT = FIN_CT, E1T = FIN_E1T, E2T = FIN_E2T, ETab = finishEdgeTable, CETab = finishCornerE2Table;
 
     // 数値だけで深さ優先。見つかったら手の番号の列を path に残して true
     function f(c, e1, e2, depth, maxDepth, prev) {
@@ -4463,8 +4542,6 @@ function searchFinish(scramble, dr, maxDepth) {
         const h3 = ETab[e1*24+e2];
         if (h3>h) h = h3;
         if (h>left) return false;
-        const h2 = CTab[c<<1|FIN_EPARITY[e2]];
-        if (h2>left) return false;
         if (left<=finishTableMax) {
             // 残りが表の範囲なら、表にない状態(> finishTableMax 手)は届かない
             const d = finTableGet(c, e1, e2);
@@ -4484,86 +4561,17 @@ function searchFinish(scramble, dr, maxDepth) {
         if (st.first!="") out.push(st.first);
         for (let i=0; i<depth; i++) out.push(FIN_MOVES[path[i]]);
         if (st.last!="") out.push(st.last);
-        return new Finish(dr, out.map(m => unfixAxis(dr.axis, m)));
+        return new Finish(dr, out.map(m => XD_UNFIX[dr.axis][m[0]]+m.slice(1)));
     };
 
-    // 開始状態は (depth, revN, revI) によらず first/last の付け方だけで決まるので、先に作っておく。
-    const starts = new Map();
-    for (let revN=0; revN<2; revN++) {
-        if (revN==1 && normal.length==0) {
-            continue;
-        }
-        const first = revN==1 ? normal[normal.length-1][0]+"2" : "";
-        for (let revI=0; revI<2; revI++) {
-            if (revI==1 && inverse.length==0) {
-                continue;
-            }
-            const last = revI==1 ? inverse[inverse.length-1][0]+"2" : "";
-
-            const cubeTemp = new Cube();
-            if (last!="") {
-                cubeTemp.move(last);
-            }
-            for (let m of reverse(inverse)) {
-                cubeTemp.move(m);
-            }
-            for (let m of scramble) {
-                cubeTemp.move(fixAxis(dr.axis, m));
-            }
-            for (let m of normal) {
-                cubeTemp.move(m);
-            }
-            if (first!="") {
-                cubeTemp.move(first);
-            }
-            starts.set(revN*2+revI, {first, last, cube: new Cube2(cubeTemp)});
+    // 下限より浅い所は探さない
+    const lb = starts.map(st => finishDistLB(st.C, st.E1, st.E2));
+    for (let depth=Math.min(...lb); depth<=maxDepth; depth++) {
+        for (let i=0; i<starts.length; i++) {
+            const st = starts[i];
+            if (lb[i]<=depth && f(st.C, st.E1, st.E2, 0, depth, NM)) return makeFinish(st, depth);
         }
     }
-
-    for (let depth=0; depth<=maxDepth; depth++) {
-        for (let revN=0; revN<2; revN++) {
-            for (let revI=0; revI<2; revI++) {
-                const st = starts.get(revN*2+revI);
-                if (!st) {
-                    continue;
-                }
-                if (f(st.cube.C, st.cube.E1, st.cube.E2, 0, depth, NM)) {
-                    return makeFinish(st, depth);
-                }
-            }
-        }
-    }
-}
-
-if (standalone) {
-    // scramble = "R' U' F L2 B2 D2 L F2 U2 R D2 R B2 R B' D2 L' D' F2 L2 F' D F D' R' U' F"
-    // https://x.com/albleuk/status/1890775236661973422
-    // EO: (U) U2 L2 U
-    // RZP: L
-    // DR: (R2 D2 R2 B U2 F2 L)
-    // finish: L2 R2 F2 D2 L2 F2 D2 R2 F L2 F R2 U2 L2
-
-    // scramble = "R' U' F R2 D F2 D2 B2 D2 L2 U2 F U' L' B' U2 B D' B D F2 D' R' U' F"
-    // https://x.com/albleuk/status/1892598079829795164
-    // EOの最終手を逆回しにしたRZPは出ないべき。
-
-    // scramble = "R' U' F R2 D F2 D U2 B2 D2 F' U B2 R F L2 B2 R U' B D F2 R' U' F";
-    // console.log(scramble);
-    // scramble = scramble.split(" ")
-    // const eos = searchEO(scramble, 5, "always", 4);
-    // const rzps = searchRZP(scramble, eos, 6, "before", 8);
-    // searchDR(scramble, rzps, 14, "always", 16, 16);
-
-    scramble = "R' U' F L2 B2 D2 L F2 U2 R D2 R B2 R B' D2 L' D' F2 L2 F' D F D' R' U' F".split(" ");
-    eo = new EO(scramble, "U/D", ["U2", "L2", "U"], ["U"]);
-    rzp = new RZP(scramble, eo, "F/B", ["L"], []);
-    dr = new DR(scramble, rzp, [], ["R2", "D2", "R2", "B", "U2", "F2", "L"]);
-    finish = searchFinish(
-        scramble,
-        dr,
-        12,
-    )
-    console.log(finish);
 }
 
 // ===== DR-fe / wrong-axis DR / pseudo DR (EDH以外のルート) =====
@@ -4594,10 +4602,10 @@ const XD_SLICE_POS = {"U/D": [4, 5, 6, 7], "F/B": [1, 2, 8, 10], "R/L": [0, 3, 9
 
 let XD = null;
 
-function xdInit() {
-    if (XD) {
-        return XD;
-    }
+let XD_COORDS = null;
+// コーナーの向き(2187通り)と、中層のエッジ4本の位置(495通り)の座標
+function xdCoords() {
+    if (XD_COORDS) return XD_COORDS;
     const CS = Cube.CORNER_STICKERS, ES = Cube.EDGE_STICKERS;
     const faceOf = f => "ULFRBD"[f/9|0];
     // DEST[m][f] = 手 m の後、ステッカー f が移る位置
@@ -4676,6 +4684,61 @@ function xdInit() {
     const cbT = {};
     for (const P of XD_AXES) cbT[P] = cbIndex[XD_SLICE_POS[P].reduce((a, i) => a|1<<i, 0)];
 
+    // 盤面(ステッカー)から座標を読む
+    function readTw(C, c) {
+        const cols = XD_AXIS_COLORS[c];
+        const a = cols[0], b = cols[1];
+        let x = 0;
+        for (let i=7; i>=0; i--) {
+            const p = CS[i], u = C[p[0]], v = C[p[1]];
+            x = x*3+(u==a || u==b ? 0 : v==a || v==b ? 1 : 2);
+        }
+        return twIndex[x];
+    }
+    function readCb(C, c) {
+        const a = XD_AXIS_COLORS[c][0], b = XD_AXIS_COLORS[c][1];
+        let x = 0;
+        for (let i=0; i<12; i++) {
+            const u = C[ES[i][0]], v = C[ES[i][1]];
+            if (u!=a && u!=b && v!=a && v!=b) x |= 1<<i;
+        }
+        return cbIndex[x];
+    }
+    XD_COORDS = {CS, ES, faceOf, DEST, corOf, corK, edgOf, edgK, twTarget, twIndex, twList, NT, twMove, twT, cbIndex, cbList, NC, cbMove, cbT, readTw, readCb};
+    return XD_COORDS;
+}
+
+// c 色ステッカーが P の面にないコーナーの数(コーナーの向きの番号ごと)
+const XD_BC = {};
+function xdBadCorners(P) {
+    if (XD_BC[P]) return XD_BC[P];
+    const X = xdCoords(), tab = new Int8Array(X.NT);
+    for (let t=0; t<X.NT; t++) {
+        let y = X.twList[t], x = X.twTarget[P], n = 0;
+        for (let i=0; i<8; i++) { if (y%3!=x%3) n++; y = y/3|0; x = x/3|0; }
+        tab[t] = n;
+    }
+    return XD_BC[P] = tab;
+}
+// 座標 (t, b) に、手順全体(どこのステッカーがどこから来るかの表 T)をまとめて当てる
+function xdPermStep(T) {
+    const X = xdCoords(), dest = new Uint8Array(54);
+    T.forEach((from, i) => { dest[from] = i; });
+    const c = new Uint16Array(24), e = new Uint16Array(12);
+    X.CS.forEach((p, i) => p.forEach((f, k) => { c[i*3+k] = X.corK[dest[f]]*3**X.corOf[dest[f]]; }));
+    X.ES.forEach((p, i) => { e[i] = 1<<X.edgOf[dest[p[0]]]; });
+    return {
+        tw(t) { let x = X.twList[t], y = 0; for (let i=0; i<24; i+=3) { y += c[i+x%3]; x = x/3|0; } return X.twIndex[y]; },
+        cb(b) { const x = X.cbList[b]; let y = 0; for (let i=0; i<12; i++) if (x>>i&1) y |= e[i]; return X.cbIndex[y]; },
+    };
+}
+
+function xdInit() {
+    if (XD) {
+        return XD;
+    }
+    const {CS, ES, faceOf, DEST, corOf, corK, edgOf, edgK, twTarget, twIndex, twList, NT, twMove, twT, cbIndex, cbList, NC, cbMove, cbT, readTw, readCb} = xdCoords();
+
     // --- エッジの向き: 各位置で「基準ステッカー」が何番目のステッカーにあるか (12ビット)
     const wMove = new Int16Array(4096*18);
     for (let x=0; x<4096; x++) {
@@ -4741,17 +4804,6 @@ function xdInit() {
         prEO[c] = bfs(4096, NC, wMove, cbMove, wAllGood[drEOAxis[c]]*NC+cbT[c]);
     }
 
-    // 盤面(ステッカー)から座標を読む
-    function readTw(C, c) {
-        const cols = XD_AXIS_COLORS[c];
-        return twIndex[twVec(CS.map(p => p.findIndex(f => cols.includes(C[f]))))];
-    }
-    function readCb(C, c) {
-        const cols = XD_AXIS_COLORS[c];
-        let x = 0;
-        ES.forEach((p, i) => { if (!cols.includes(C[p[0]]) && !cols.includes(C[p[1]])) x |= 1<<i; });
-        return cbIndex[x];
-    }
     function readW(C, e) {
         const main = eoMain[e], ax = XD_AXIS_COLORS[e];
         let x = 0;
@@ -4781,15 +4833,7 @@ function xdInit() {
     // RZP-Xs の DRM 用: twist ごとの「P面にc色がないコーナー」の数、P の中層のビット
     const bcTab = {}, sliceMask = {};
     for (const P of XD_AXES) {
-        const tv = []; let x = twTarget[P];
-        for (let i=0; i<8; i++) { tv.push(x%3); x = x/3|0; }
-        const tab = new Int8Array(NT);
-        for (let t=0; t<NT; t++) {
-            let y = twList[t], n = 0;
-            for (let i=0; i<8; i++) { if (y%3!=tv[i]) n++; y = y/3|0; }
-            tab[t] = n;
-        }
-        bcTab[P] = tab;
+        bcTab[P] = xdBadCorners(P);
         sliceMask[P] = XD_SLICE_POS[P].reduce((a, i) => a|1<<i, 0);
     }
 
@@ -4913,7 +4957,7 @@ function searchXDR(scramble, opt, eos = []) {
             if (used>=opt.seoMaxNumber) break;
             used++;
             st.id = side[0]+used;
-            seos.push({id: st.id, side, c: st.c, e: st.e, mis: st.mis, seo: st.seo, pre: st.pre, fromEO: !!st.fromEO});
+            seos.push({id: st.id, side, c: st.c, e: st.e, mis: st.mis, seo: st.seo, pre: st.pre, fromEO: !!st.fromEO, extra: !st.fromEO && st.seo.length>opt.seoShowDepth || used>400});
             const cube = new Cube();
             if (st.pre.length>0) {
                 for (const m of reverse(st.pre)) cube.move(m);
@@ -4936,8 +4980,8 @@ function searchXDR(scramble, opt, eos = []) {
 
             const leaf = (P) => {
                 const cc = new Cube();
-                cc.C = [...C0];
-                for (const m of path) cc.move(m);
+                cc.C = C0.slice();
+                for (const m of path) cc.apply(m);
                 const fe = X.countFE(cc.C, c, P);
                 // drBadEdge はスライスエッジの向きを見ないので、EO も確かめる。
                 const isDR = cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0 && X.eoGood[X.drEOAxis[c]][X.readW(cc.C, X.drEOAxis[c])]==4095;
@@ -5069,12 +5113,12 @@ function searchXDR(scramble, opt, eos = []) {
                     const mO = side=="normal" ? st.pre : [];     // 反対側の手(EOの括弧内)
                     const oc = new Cube();
                     if (side=="normal") {
-                        for (const m of reverse(mS)) oc.move(m);
-                        for (const m of reverse(scramble)) oc.move(m);
-                        for (const m of mO) oc.move(m);
+                        for (const m of reverse(mS)) oc.apply(m);
+                        for (const m of reverse(scramble)) oc.apply(m);
+                        for (const m of mO) oc.apply(m);
                     } else {
-                        for (const m of reverse(mS)) oc.move(m);
-                        for (const m of scramble) oc.move(m);
+                        for (const m of reverse(mS)) oc.apply(m);
+                        oc.run(scramble);
                     }
                     const OC = [...oc.C];
                     const usedN = mS.length+mO.length;
@@ -5085,8 +5129,8 @@ function searchXDR(scramble, opt, eos = []) {
                     const p2 = [];
                     const leaf2 = () => {
                         const cc = new Cube();
-                        cc.C = [...OC];
-                        for (const m of p2) cc.move(m);
+                        cc.C = OC.slice();
+                        for (const m of p2) cc.apply(m);
                         let trigger = null;
                         if (opt.restrictTrigger) {
                             trigger = xdTriggerOK(p2, cd.drm, cd.keys, P, e);
@@ -5351,8 +5395,8 @@ function xdFix(X, C, c, lastFace0, maxDepth, extraGoal = null, maxSols = 4) {
     const dfs = (depth, maxD, tw, cb, w, lastFace) => {
         if (tw==X.twT[c] && cb==X.cbT[c] && w==goal) {
             const cc = new Cube();
-            cc.C = [...C];
-            for (const m of path) cc.move(m);
+            cc.C = C.slice();
+            for (const m of path) cc.apply(m);
             if (cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0 && (!extraGoal || extraGoal(path))) {
                 sols.push([...path]);
             }
@@ -5637,7 +5681,7 @@ function searchCOFirst(scramble, opt) {
         const fe = X.countFE(C, c2, P);
         const lf = moves.length>0 ? XD_MOVES.indexOf(moves[moves.length-1])/3|0 : v.lastFace0;
         const limit = Math.min(opt.fixMaxDepth, opt.drMaxDepth-base);
-        const isDR = (() => { const cc = new Cube(); cc.C = [...C]; return cc.drBadCorner(c2)==0 && cc.drBadEdge(c2)==0; })();
+        const isDR = (() => { const cc = new Cube(); cc.C = C.slice(); return cc.drBadCorner(c2)==0 && cc.drBadEdge(c2)==0; })();
         const fixes = isDR ? [{fix: [], side: v.sd, axis: c2}]
             : xdFix(X, C, c2, lf, limit, null, 1).map(f => ({fix: f, side: v.sd, axis: c2}));
         if (opt.fixSwitch && !isDR) {
@@ -5665,7 +5709,7 @@ function searchCOFirst(scramble, opt) {
 function applyPath(C, path) {
     const c = new Cube();
     c.C = [...C];
-    for (const m of path) c.move(m);
+    for (const m of path) c.apply(m);
     return c.C;
 }
 
@@ -5688,9 +5732,9 @@ function xdRouteXsCase(scramble, r) {
 // sd の側の盤面: 反対側の手(other)を先に逆順で、スクランブル(inverse は逆)、この側の手(mine)
 function xdSideCube(sd, scramble, mine, other) {
     const c = new Cube();
-    for (const m of reverse(other)) c.move(m);
-    for (const m of (sd=="normal" ? scramble : reverse(scramble))) c.move(m);
-    for (const m of mine) c.move(m);
+    for (const m of reverse(other)) c.apply(m);
+    c.run(sd=="normal" ? scramble : reverseOf(scramble));
+    for (const m of mine) c.apply(m);
     return c;
 }
 
@@ -5736,7 +5780,7 @@ function searchLateFix(scramble, results, opt) {
         const P = r.P, c = r.c;
         // P を U/D に向けた座標、色も c を U/D に(どちらも回転なので鏡像にならない)
         const fc = new Cube();
-        for (const m of seq) fc.move(XD_FIX[P][m[0]]+m.substr(1));
+        for (const m of seq) fc.apply(XD_FIX[P][m[0]]+m.substr(1));
         // 置き換えた座標での色 → 元の色 → c を U/D にする色
         fc.C = fc.C.map(col => XD_FIX[c][XD_UNFIX[P][col]]);
         let c0, e0;
@@ -5774,13 +5818,17 @@ function searchLateFix(scramble, results, opt) {
             const H = fixedH.map(m => XD_UNFIX[P][m[0]]+m.substr(1));
             // HTR の後の盤面からスライス修正で DR へ
             const z = new Cube();
-            for (const m of seq) z.move(m);
-            for (const m of H) z.move(m);
+            for (const m of seq) z.apply(m);
+            for (const m of H) z.apply(m);
             // スライス修正: DR で、しかもコーナーもエッジも HTR(スライスのずれは無視)になる手順
             const iU = FIN_MOVES.indexOf("U"), iD = FIN_MOVES.indexOf("D'");
+            const wBase = new Cube();
+            for (const m of seq) wBase.apply(XD_FIX[c][m[0]]+m.slice(1));
+            for (const m of H) wBase.apply(XD_FIX[c][m[0]]+m.slice(1));
             const isHTRAfter = f2 => {
                 const w = new Cube();
-                for (const m of [...seq, ...H, ...f2]) w.move(XD_FIX[c][m[0]]+m.substr(1));
+                w.C = wBase.C.slice();
+                for (const m of f2) w.apply(XD_FIX[c][m[0]]+m.slice(1));
                 let cw;
                 try { cw = new Cube2(w); } catch (err) { return false; }
                 if (!(cw.C>=0) || !(cw.E1>=0)) return false;
@@ -5804,8 +5852,8 @@ function searchLateFix(scramble, results, opt) {
 function xdBuildDR(scramble, r) {
     const drAxis = r.drAxis || r.c;
     const dummyAxis = r.e!=drAxis ? r.e : XD_AXES.find(a => a!=drAxis);
-    const eo = new EO(scramble, dummyAxis, [], []);
-    const rzp = new RZP(scramble, eo, drAxis, [], [], true);
+    const eo = new EO(scramble, dummyAxis, [], [], true);
+    const rzp = new RZP(scramble, eo, drAxis, [], [], true, true);
     const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
     const N = [], I = [...r.pre];
     const add = (sd, ms) => (sd=="normal" ? N : I).push(...ms);
@@ -5820,51 +5868,27 @@ const FIN_FIX_AXIS = {
     "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
     "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
 };
-// DR の盤面(軸を U/D に向けたもの)の finish の手数の下限。表を引くだけ。
-function finishHeuristic(cube) {
-    let c2;
-    try { c2 = new Cube2(cube); } catch (err) { return 0; }
-    if (!(c2.C>=0) || !(c2.E1>=0) || !(c2.E2>=0)) return 0;
-    let h = finishTable.get(finKey(c2.C, c2.E1, c2.E2));
-    if (h===undefined) h = finishTableMax+1;
-    const h2 = finishCornerTable[c2.C<<1|FIN_EPARITY[c2.E2]];
-    if (h2!=255 && h2>h) h = h2;
-    const h3 = finishEdgeTable[c2.E1*24+c2.E2];
-    if (h3!=255 && h3>h) h = h3;
-    return h;
+// 盤面 base(どこのステッカーがどこから来たかの表、軸は U/D 向き)に moves(元の向きの手)を続けた DR の、finish の手数の下限
+function finishLBFrom(base, moves, axis) {
+    const T = stickerTables(), MT = T.MT, ax = T.axis[axis], N = T.N, n = moves.length, w = T.piece;
+    for (let i=0; i<n; i++) N[i] = ax[mvCode(moves[i])];
+    let c = 0, e1 = 0, e2 = 0;
+    for (let q=0; q<20; q++) {
+        if (q==7 || q==15) continue;
+        let p = T.slots[q];
+        for (let i=n-1; i>=0; i--) p = MT[N[i]*54+p];
+        const v = w[base[p]];
+        if (T.main[base[p]]!=(q<16 ? 1 : 2)) return Infinity;
+        if (q<7) c = c<<3|v; else if (q<15) e1 = e1<<3|v; else e2 = e2<<2|v;
+    }
+    return finishDistLB(Cube2.permIndex[c], Cube2.permIndex[e1], T.idx4[e2]);
 }
 
 // finish の手数の下限(searchFinish と同じ開始状態に、表の値を使う)
 function finishLowerBound(scramble, dr) {
-    const fix = {
-        "U/D": {"F": "F", "B": "B", "R": "R", "L": "L", "U": "U", "D": "D"},
-        "F/B": {"F": "U", "B": "D", "R": "R", "L": "L", "U": "B", "D": "F"},
-        "R/L": {"F": "F", "B": "B", "R": "U", "L": "D", "U": "L", "D": "R"},
-    }[dr.axis];
-    const fx = m => fix[m[0]]+m.substr(1);
-    const normal = [...dr.rzp.eo.normal, ...dr.rzp.normal, ...dr.normal].map(fx);
-    const inverse = [...dr.rzp.eo.inverse, ...dr.rzp.inverse, ...dr.inverse].map(fx);
     let lb = Infinity;
-    for (let revN=0; revN<2; revN++) {
-        if (revN==1 && normal.length==0) continue;
-        for (let revI=0; revI<2; revI++) {
-            if (revI==1 && inverse.length==0) continue;
-            const cube = new Cube();
-            if (revI) cube.move(inverse[inverse.length-1][0]+"2");
-            for (const m of reverse(inverse)) cube.move(m);
-            for (const m of scramble) cube.move(fx(m));
-            for (const m of normal) cube.move(m);
-            if (revN) cube.move(normal[normal.length-1][0]+"2");
-            let c2;
-            try { c2 = new Cube2(cube); } catch (err) { continue; }
-            let h = finishTable.get(finKey(c2.C, c2.E1, c2.E2));
-            if (h===undefined) h = finishTableMax+1;
-            const h2 = finishCornerTable[c2.C<<1|FIN_EPARITY[c2.E2]];
-            if (h2!=255 && h2>h) h = h2;
-            const h3 = finishEdgeTable[c2.E1*24+c2.E2];
-            if (h3!=255 && h3>h) h = h3;
-            lb = Math.min(lb, h+revN+revI);
-        }
+    for (const st of finishStarts(scramble, dr)) {
+        lb = Math.min(lb, finishDistLB(st.C, st.E1, st.E2)+(st.first ? 1 : 0)+(st.last ? 1 : 0));
     }
     return lb;
 }
@@ -5881,8 +5905,8 @@ function xdFixRange(X, C, c, lastFace0, minD, maxD, maxSols) {
         if (tw==X.twT[c] && cb==X.cbT[c] && w==goal) {
             if (depth==d) {
                 const cc = new Cube();
-                cc.C = [...C];
-                for (const m of path) cc.move(m);
+                cc.C = C.slice();
+                for (const m of path) cc.apply(m);
                 if (cc.drBadCorner(c)==0 && cc.drBadEdge(c)==0) sols.push([...path]);
             }
             return;
@@ -5913,7 +5937,9 @@ function xdFixRange(X, C, c, lastFace0, minD, maxD, maxSols) {
 let XDR_TIES_CUT = false;     // 最短と同じ手数の解を、時間内に調べ切れなかった
 function postXDR(scramble, results, opt, seos = [], partials = []) {
     // ツリーの根(sEO)と、DR まで届かなかった DR-Xs を先に送る
-    for (const s of seos) post({type: "xdr_seo", seo: s});
+    const extraSeo = new Map();
+    for (const s of seos) if (s.extra) extraSeo.set(s.id, s); else post({type: "xdr_seo", seo: s});
+    partials = partials.filter(p => !extraSeo.has(p.seoId));
     if (!moveFilterActive(opt.moveFilter)) {
         partials.forEach((p, i) => post({type: "xdr_partial", route: {...p, id: "p"+(i+1), xsSide: p.xsSide || p.side, xsCase: xdRouteXsCase(scramble, p), rzpReal: xdRealDRM(scramble, p)}}));
     }
@@ -5935,7 +5961,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
     const maxOk = g => Math.max(kthOf(g)-1, g.list.length>=cap ? bestAll : Infinity);
     const trim = g => { while (g.list.length>cap && g.list[g.list.length-1].num>bestAll) g.list.pop(); };
     // finish を付けて上位の一覧に入れる(入らなければ false)
-    const offer = (g, r, dr, finish) => {
+    const offer = (g, r, dr, finish, deep = null) => {
         const brk = HTR_BREAKING;
         HTR_BREAKING = false;
         try {
@@ -5946,6 +5972,7 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         const fn = finish.normal;
         finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
         finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+        if (deep) finish.stages.deep = deep;
         if (!passMoveFilter(finish, dr, opt.moveFilter)) return false;
         const num = routeMoveTotals(finish, dr).fin;
         if (num>maxOk(g)) return false;
@@ -5963,11 +5990,14 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         let dr;
         try { dr = xdBuildDR(scramble, r); } catch (err) { return null; }
         if (opt.drCases && !opt.drCases.includes(dr.htrSubset)) return null;
+        if (finishStarts(scramble, dr).length==0) return null;      // 中層のエッジが裏返っていて、DR になっていない
         // スライス修正を後に回すパターンは、修正後に HTR(0c0)になっているものだけ
         if (r.late && dr.htrSubset!="0c0") return null;
         return dr;
     };
 
+    // 一覧に入らなかったものも含めた、インサート探索の候補 {r, dr, key = DR の手数 + finish の下限}
+    const pool = [];
     // ---- 段階 A: 見つかった(最短のスライス修正の)ルート。
     //  解の手数の上限 K を1手ずつ上げ、finish を K に収まる深さまでだけ探す(浅い探索は速い)。
     //  種類ごとに DR の短い順で opt.postCands 件までを候補にする
@@ -5979,7 +6009,9 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             const dr = makeDR(r);
             if (!dr) continue;
             cnt[k] = (cnt[k] || 0)+1;
-            groupOf(r).items.push({r, dr, key: r.total+finishLowerBound(scramble, dr), done: false});
+            const key = r.total+finishLowerBound(scramble, dr);
+            groupOf(r).items.push({r, dr, key, done: false});
+            pool.push({r, dr, key});
         }
     }
     // 種類ごとに時間を分けて(件数の少ない種類から)、それぞれ K を上げていく
@@ -6028,6 +6060,19 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
         }
     }
 
+    // スライス修正だけを fix に替えたルート(選んでいない種類なら null)
+    const altRoute = ({r, base}, fix) => {
+        const xs = xdPairCount(fix);
+        const kind = r.fe==8 && xs==2 ? "pseudo" : (r.e==(r.drAxis || r.c) ? "wrong" : (xs==0 ? "eofree" : "fe"));
+        return opt.types[kind] ? {...r, fix, xs, kind, total: base+fix.length, alt: true} : null;
+    };
+    // EDH で見つかる形(EO を保つ手だけで DR)か
+    const edhLike = (r, fix) => {
+        const xsSide = r.xsSide || r.side, fixSide = r.fixSide || xsSide;
+        if (!(fixSide==xsSide && xsSide==r.side && (r.drAxis || r.c)==r.c)) return false;
+        const C = xdSideCube(r.side, scramble, [], r.side=="normal" ? r.pre : []).C;
+        return xdEDHFindable(xdInit(), C, [...r.seo, ...(r.rzpMoves || []), ...r.xsMoves, ...fix], r.c, opt.edhEOMaxDepth-r.pre.length);
+    };
     // ---- 段階 B: DR-Xs の短いものから、最短より長いスライス修正(+altExtra 手まで)も試す。
     //  最短の修正が良い DR になるとは限らない(例: 7手の修正より 9手の修正の方が finish が短い)。
     if (opt.altExtra>0) {
@@ -6066,28 +6111,25 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             let fixes = fixCache.get(leaf);
             if (!fixes) {
             const fx = m => FIN_FIX_AXIS[drAxis][m[0]]+m.substr(1);
-            const baseF = new Cube();
-            for (const m of reverse(other)) baseF.move(fx(m));
-            for (const m of (fixSide=="normal" ? scramble : reverse(scramble))) baseF.move(fx(m));
-            for (const m of mine) baseF.move(fx(m));
-            fixes = xdFixRange(X, cube.C, drAxis, lf, r.fix.length, maxD, opt.altPerLeaf).map(fix => {
-                const c = new Cube();
-                c.C = [...baseF.C];
-                for (const m of fix) c.move(fx(m));
-                return {fix, score: base+fix.length+finishHeuristic(c)};
-            });
+            const baseT = Uint8Array.from(Cube.makeTable([...reverse(other), ...(fixSide=="normal" ? scramble : reverseOf(scramble)), ...mine].map(fx)));
+            fixes = xdFixRange(X, cube.C, drAxis, lf, r.fix.length, maxD, opt.altPerLeaf)
+                .map(fix => ({fix, score: base+fix.length+finishLBFrom(baseT, fix, drAxis)}));
             fixes.sort((a, b) => a.score-b.score || a.fix.length-b.fix.length);
             fixes = fixes.filter(f => f.score-SLACK-2<=bestAll+8).slice(0, 400);
             fixCache.set(leaf, fixes);
+            }
+            if (pass==1 && opt.deepPool>0) {
+                for (const {fix, score} of fixes) {
+                    if (score>bestAll+opt.deepGap) break;
+                    pool.push({leaf, fix, key: score});
+                }
             }
             for (const fo of fixes) {
                 const {fix, score} = fo;
                 if (Date.now()>tEnd(pass)) { if (pass==1) XDR_TIES_CUT = true; break; }
                 if (fix.join(" ")==r.fix.join(" ")) continue;
-                const xs = xdPairCount(fix);
-                const kind = r.fe==8 && xs==2 ? "pseudo" : (r.e==drAxis ? "wrong" : (xs==0 ? "eofree" : "fe"));
-                if (!opt.types[kind]) continue;
-                const r2 = {...r, fix, xs, kind, total: base+fix.length, alt: true};
+                const r2 = altRoute(leaf, fix);
+                if (!r2) continue;
                 const g = groupOf(r2);
                 const ok = pass==1 ? bestAll : maxOk(g);
                 if (score-SLACK-2>ok) { if (pass==1) break; continue; }     // score の小さい順
@@ -6139,7 +6181,31 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
                 it.num = routeMoveTotals(it.finish, it.dr).fin;
             }
         }
-        for (const g of groups.values()) g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total);
+        // 一覧に入らなかった DR も、見込みのある順に調べる。最短以下の解になったものだけを足す
+        if (opt.deepPool>0) {
+            DEEP_NODES = 5000;
+            for (const it of its) bestAll = Math.min(bestAll, it.num);
+            pool.sort((a, b) => a.key-b.key);
+            const seenDR = new Set(its.map(it => routeText(it.dr)));
+            let n = 0;
+            for (const p of pool) {
+                if (Date.now()>=deadline || n>=opt.deepPool || p.key>bestAll+opt.deepGap) break;
+                const r = p.r || altRoute(p.leaf, p.fix);
+                const dr = p.dr || r && makeDR(r);
+                if (!dr) continue;
+                const k = routeText(dr);
+                if (seenDR.has(k)) continue;
+                seenDR.add(k);
+                n++;
+                let d = null;
+                try { d = deepSearch(scramble, dr, bestAll+1, deadline); } catch (err) { d = null; }
+                if (!d || p.leaf && edhLike(r, p.fix)) continue;
+                const finish = searchFinish(scramble, dr, opt.finishMaxDepth);
+                if (!finish) continue;
+                offer(groupOf(r), r, dr, finish, d);
+            }
+        }
+        for (const g of groups.values()) { g.list.sort((a, b) => a.num-b.num || a.r.total-b.r.total); trim(g); }
     }
     // 後の探索で最短が縮んだら、それに合わせて上限を超えた分を外す
     for (const g of groups.values()) for (const it of g.list) if (it.num<bestAll) bestAll = it.num;
@@ -6164,6 +6230,12 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
             cofirst: !!r.cofirst, cdrC: r.cdrC, cdrP: r.cdrP, drAxis: r.drAxis || r.c,
             cdrCase: r.cofirst ? xdRouteCdrCase(scramble, r) : null,
         };
+        dr.rzp.eo.measure(scramble);
+        dr.rzp.measure(scramble);
+        if (extraSeo.has(r.seoId)) {
+            post({type: "xdr_seo", seo: extraSeo.get(r.seoId)});
+            extraSeo.delete(r.seoId);
+        }
         post({type: "xdr", route, dr, finish: finish || null});
     }
     return posted;
@@ -6171,13 +6243,30 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
 
 onmessage = e => {
     const data = e.data;
+    if (data.tool) {
+        // 道具(同値変形・EO の見逃しチェック)。探索とは別のワーカーで動かす
+        let result;
+        try {
+            if (data.tool=="variants") result = seqVariants(data.moves, data.axis, data.ignoreE, data.pre, data.post);
+            if (data.tool=="insert") result = insertFinder(data.scramble, data.normal, data.inverse);
+            if (data.tool=="eo") {
+                result = eoCheckList(data.scramble, data.maxDepth);
+                result.checked = data.list.map(x => eoAxesOf(data.scramble, x.normal, x.inverse));
+            }
+        } catch (err) {
+            result = {error: String(err)};
+        }
+        postMessage({type: "tool", tool: data.tool, seq: data.seq, result});
+        return;
+    }
     if (data.ProbSetting) {
         probSetting = data.ProbSetting;
     }
     onlyXDR = !!data.OnlyXDR;
+    DEEP_TRIED = new Map();
     HTR_BREAKING = !!data.HTRBreaking;
     const deepBudget = +data.DeepBudget || 0;
-    deepList = deepBudget>0 && !onlyXDR ? [] : null;
+    finishLog = onlyXDR ? null : [];
 
     const eos = searchEO(data.scramble, data.EOMaxDepth, data.EONiss, data.EOMaxNumber);
     if (!onlyXDR) {
@@ -6210,19 +6299,31 @@ onmessage = e => {
         searchARDR(data.scramble, ars, data.DRMaxDepth, data.DRMaxNumber, data.finishMaxDepth, data.DRCases, data.MoveFilter, 2);
     }
 
+    // 広域探索: 件数の上限の外と、1手深い所まで。画面には最短に近いものだけを足す
+    const known = {eo: new Map(eos.map(e => [routeText(e), e])), rzp: new Map(rzps.map(r => [routeText(r), r])),
+        shown: new Set([...eos.map(e => e.id), ...rzps.map(r => "r"+r.id)]), finishes: finishLog};
+    if (!onlyXDR && WIDE_LEVELS[data.WideLevel]) {
+        post({type: "wide_start"});
+        flushPost();
+        const r = wideSearch(data.scramble, data, known, data.WideLevel);
+        post({type: "wide_end", ...r});
+        flushPost();
+    }
+
     // Double Slice などのインサート探索
-    if (deepList && deepList.length>0) {
+    if (!onlyXDR && deepBudget>0 && finishLog.length>0) {
         post({type: "deep_start"});
         flushPost();
-        const r = deepRun(data.scramble, deepList, deepBudget, data.MoveFilter);
+        const r = deepRun(data.scramble, finishLog, deepBudget, data.MoveFilter, known);
         post({type: "deep_end", ...r});
-        deepList = null;
     }
+    finishLog = null;
 
     // DR-fe / wrong-axis / pseudo DR (EDH 以外のルート)
     if (data.XDR && data.XDR.use) {
         post({type: "xdr_start"});
         flushPost();
+        const wide = +data.WideLevel || 0;
         const opt = {
             ...data.XDR,
             seoMaxNumber: data.XDR.seoMaxNumber || 400,
@@ -6237,9 +6338,15 @@ onmessage = e => {
             altExtra: 2,            // スライス修正を最短 +2 手まで
             altPerLeaf: 5000,       // 1つの DR-Xs で、長さごとに試すスライス修正の数
             postTimeLimit: 4000,
+            deepPool: 600,          // 一覧に入らなかった DR のうち、インサート探索を掛ける件数
+            deepGap: 2,             // DR の手数 + finish の下限 が、最短 + deepGap 手までのもの
             postCands: 1500,        // 種類ごとに finish を調べる候補の数(DR の短い順)
             timeLimit: 15000,
             deepBudget: Math.min(deepBudget, 8000),
+            // 広域探索: sEO を1手深く。「広め」では DR-Xs と DR も1手深く
+            ...(wide>=1 ? {seoMaxDepth: Math.min(3, data.XDR.seoMaxDepth+1), seoMaxNumber: 1500} : {}),
+            ...(wide>=2 ? {xsMaxDepth: data.XDR.xsMaxDepth+1, drMaxDepth: data.XDR.drMaxDepth+1, postTimeLimit: 8000, deepPool: 1500} : {}),
+            seoShowDepth: data.XDR.seoMaxDepth,     // 設定より深い sEO は、解が出たものだけ画面に出す
             edhEOMaxDepth: data.EOMaxDepth,
             finishMaxDepth: data.finishMaxDepth,
             drCases: data.XDR.drCases || data.DRCases,

@@ -62,6 +62,7 @@ const elFinishMaxDepth = document.getElementById("finish_max_depth");
 const elMaxHTR = document.getElementById("max_htr");
 const elHTRBreaking = document.getElementById("htr_breaking");
 const elDeepLevel = document.getElementById("deep_level");
+const elWideLevel = document.getElementById("wide_level");
 const elMaxLS = document.getElementById("max_ls");
 const elMaxFin = document.getElementById("max_fin");
 // 手数の上限の選択肢(0 = 制限なし)
@@ -400,6 +401,8 @@ elRestrictTriggerForm.checked = config.restrict_trigger_form;
 elHTRBreaking.checked = !!config.htr_breaking;
 elDeepLevel.value = ""+(config.deep_level===undefined ? 10000 : config.deep_level);
 if (elDeepLevel.value=="") elDeepLevel.value = "10000";
+elWideLevel.value = ""+(config.wide_level===undefined ? 1 : config.wide_level);
+if (elWideLevel.value=="") elWideLevel.value = "1";
 elShowShortestDROnly.checked = config.show_shortest_dr_only;
 elProbFilterUse.checked = config.prob_filter_use;
 elProbFilterMode.value = config.prob_filter_mode;
@@ -580,8 +583,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261223a");
-    workerX = new Worker("worker.js?v=20261223a");
+    worker = new Worker("worker.js?v=20261224b");
+    workerX = new Worker("worker.js?v=20261224b");
     workerBusy = false;
 }
 
@@ -630,6 +633,7 @@ function search() {
         restrict_trigger_form: restrictTriggerForm,
         htr_breaking: elHTRBreaking.checked,
         deep_level: +elDeepLevel.value,
+        wide_level: +elWideLevel.value,
         show_shortest_dr_only: showShortestDROnly,
         prob_filter_use: probFilterUse,
         prob_filter_mode: probFilterMode,
@@ -932,6 +936,7 @@ function search() {
     }
     workerBusy = true;
 
+    let wideNote = "";
     const handleMessage = data => {
         function movesString(x) {
             let s = "";
@@ -1023,7 +1028,9 @@ function search() {
             const sides = ["normal", "inverse"].map(side => {
                 const arm = side=="normal" ? rzp.ARmNormal : rzp.ARmInverse;
                 const pair = side=="normal" ? rzp.ARPairNormal : rzp.ARPairInverse;
-                const items = [`AR-${ecSwap(arm)}`, `${pair}-pair${armPairsOK(rzp.DRm, arm, pair) ? ` <b class="ap-ok" title="ARM+Pairs の基準で、この側から DR を探す価値がある RZP">◎</b>` : ""}`];
+                // ARM は 0e0c でも、DRM の bad corner が奇数なら AR にはなっていない
+                const fake = arm=="0e0c" && +rzp.DRm.split("e")[1].slice(0, -1)%2==1;
+                const items = [`AR-${ecSwap(arm)}${fake ? ` <b class="ar-fake" title="ARM は 0 でも bad corner の数が奇数なので、本当の AR ではない">fake AR</b>` : ""}`, `${pair}-pair${armPairsOK(rzp.DRm, arm, pair) ? ` <b class="ap-ok" title="ARM+Pairs の基準で、この側から DR を探す価値がある RZP">◎</b>` : ""}`];
                 if (rzp.prob) {
                     items.push(probBadgeHtml(rzp.prob, side));
                 }
@@ -1167,6 +1174,18 @@ function search() {
         function insertText(x) {
             return x.insert.length==0 ? "insertion なし" : uniqueInserts(x).map(i => `${i.mark}=${i.move}`).join(", ");
         }
+        // VR(Vierergruppe Reduction)の見方: quarter turn のスライス → 残りの形 → half turn のスライス
+        function vrParts(x) {
+            const v = x.vr;
+            if (!v || v.ht.length==0) return null;
+            const list = a => uniqueInserts({insert: a}).map(i => `${i.mark}=${i.move}`).join(" ");
+            const st = v.state.type=="t" && v.qt.length>0 ? "エッジはそろい、half turn のスライスで手数を調整" : `${v.slice}層 ${sliceStateText(v.slice, v.state)}`;
+            return {qt: list(v.qt), st, ht: list(v.ht)};
+        }
+        function vrHtml(x) {
+            const v = vrParts(x);
+            return v ? `<p class="vr-line" title="quarter turn のスライスだけを先に入れて、half turn のスライスだけでそろう形にする見方"><b>VR</b> ${v.qt ? `${v.qt} → ` : ""}残り: ${v.st} → ${v.ht}</p>` : "";
+        }
         // HTR → LS → finish(スケルトン + スライスインサート)
         function lsFinishHtml(dr, st, htrTotal) {
             const x = st.lsx;
@@ -1185,7 +1204,7 @@ function search() {
                 kind: "finish", count: countText(sol.length-skLen, 0, sol.length),
                 tags: [x.insert.length ? `<span class="tag is-light" title="スケルトンにスライスを入れて揃える">slice insertion</span>`
                     : `<span class="tag is-light" title="LS の時点で揃っている">insertion なし</span>`],
-                extra: `<div class="skeleton"><span class="sk-label">Skeleton (${skLen})</span>${skeletonText(x, true)}</div>
+                extra: `<div class="skeleton"><span class="sk-label">Skeleton (${skLen})</span>${skeletonText(x, true)}</div>${vrHtml(x)}
                         <div class="skeleton"><span class="sk-label">Solution (${sol.length})</span>${sol.join(" ")}</div>`});
             return h;
         }
@@ -1247,7 +1266,7 @@ function search() {
                 kind: "finish", count: k.fin,
                 tags: [`<span class="tag is-light" title="スケルトンにスライスを入れて揃える">slice insertion</span>`,
                     ...(k.before!==null && k.before>k.total ? [`<span class="tag is-success is-light" title="インサート探索なしの解との差">${k.before} → ${k.total}手</span>`] : [])],
-                extra: `<div class="skeleton"><span class="sk-label">Skeleton (${k.sk})</span>${skeletonText(d, true)}</div>
+                extra: `<div class="skeleton"><span class="sk-label">Skeleton (${k.sk})</span>${skeletonText(d, true)}</div>${vrHtml(d)}
                         <div class="skeleton"><span class="sk-label">Solution (${k.total})</span>${d.solution.join(" ")}</div>`});
             return `<div class="stage-group">${h}</div>`;
         }
@@ -1411,7 +1430,8 @@ function search() {
             }
 
             let hide = false;
-            if (hideRedundantEO && eo.moves >= 5) {
+            // 広域探索で足された EO は最短に近い解があるものなので、隠さない
+            if (hideRedundantEO && eo.moves >= 5 && !data.wide) {
                 if (isNormalOnly  && eoMinMovesNormal.get(eo.axis)  <= 4) hide = true;
                 if (isInverseOnly && eoMinMovesInverse.get(eo.axis) <= 4) hide = true;
                 if (isNissEO      && eoMinMovesNiss.get(eo.axis)    <= 3) hide = true;
@@ -1422,10 +1442,7 @@ function search() {
             ul.style.display = "none";
 
             const eoHtml = eoNodeHtml(eo);
-            if (hide) {
-                eoHiddenNumber++;
-                hiddenContainer.appendChild(ul);
-            } else {
+            const place = () => {
                 const eoListLi = document.createElement("li");
                 eoListLi.innerHTML = eoHtml;
                 eoListLi.dataset.eoId = eo.id;
@@ -1447,6 +1464,21 @@ function search() {
                 addEOSearchOption(movesString(eo));
                 elDRs.appendChild(li);
                 li.appendChild(ul);
+            };
+            if (hide) {
+                eoHiddenNumber++;
+                hiddenContainer.appendChild(ul);
+                // 「ツリーで見る」で開くときに、隠していた EO を出す
+                ul.showEO = () => {
+                    ul.showEO = null;
+                    place();
+                    const t = treeEO.get(eo.id);
+                    t.n = ul.querySelectorAll("li.dr-item").length;
+                    if (t.n>0) t.li.classList.remove("no-dr");
+                    treeTools(eo.id);
+                };
+            } else {
+                place();
             }
             statsAddEO(eo);
             if (eoHiddenNumber > 0) {
@@ -1828,8 +1860,13 @@ function search() {
             elDR.appendChild(li);
         }
         if (data.type=="eo_equiv") treeSetEquiv(data.equiv);
-        if (data.type=="deep_start") edhRank.status("インサート探索中…(短くなったものから差し替えます)");
-        if (data.type=="deep_end") edhRank.status(data.improved>0 ? `インサート探索: ${data.improved}件が短縮` : "インサート探索: 短縮なし");
+        if (data.type=="wide_start") edhRank.status("広域探索中…(さらに短いルートを探しています)");
+        if (data.type=="wide_end") {
+            wideNote = `広域探索: DR ${data.checked.toLocaleString()}件を確認${data.shown>0 ? `、${data.shown}件を追加` : ""}${data.timedOut ? "(時間切れ)" : ""}`;
+            edhRank.status(wideNote);
+        }
+        if (data.type=="deep_start") edhRank.status((wideNote ? wideNote+" / " : "")+"インサート探索中…(短くなったものから差し替えます)");
+        if (data.type=="deep_end") edhRank.status((wideNote ? wideNote+" / " : "")+(data.improved>0 ? `インサート探索: ${data.improved}件が短縮` : "インサート探索: 短縮なし"));
         if (data.type=="xdr_start") {
             xdrOnStart();
         }
@@ -1905,6 +1942,7 @@ function search() {
         MoveFilter: {htr: +elMaxHTR.value, ls: +elMaxLS.value, fin: +elMaxFin.value},
         HTRBreaking: elHTRBreaking.checked,
         DeepBudget: +elDeepLevel.value,
+        WideLevel: +elWideLevel.value,
         XDR: xdrSettings,
     };
     // EDH のワーカーには non-EDH を探させない。non-EDH は別のワーカーで同時に。
@@ -1934,7 +1972,7 @@ for (let e of [
     ...Object.values(elDRCase),
     elFinishMaxDepth,
     elMaxHTR, elMaxLS, elMaxFin,
-    elHTRBreaking, elDeepLevel,
+    elHTRBreaking, elDeepLevel, elWideLevel,
     elInput,
 ]) {
     e.addEventListener("input", search);
@@ -1982,6 +2020,7 @@ elReset.addEventListener("click", () => {
     elRestrictTriggerForm.checked = true;
     elHTRBreaking.checked = false;
     elDeepLevel.value = "10000";
+    elWideLevel.value = "1";
     elShowShortestDROnly.checked = false;
     elProbFilterUse.checked = false;
     elProbFilterMode.value = "7_pair";
@@ -2108,6 +2147,19 @@ let eoSearchHits = [];
 let eoSearchPos = -1;
 let eoSearchTimer = null;
 const eoOptionSet = new Set();
+
+// スライス X のエッジの残り方の説明(ワーカーの sliceState)
+function sliceStateText(X, st) {
+    if (!st) return "中層の位置がずれる";
+    if (st.type=="t") return "そろっている";
+    if (st.type=="g") return "対角どうしの交換(g)";
+    if (st.type=="p") {
+        const [a, b] = st.axis.split("/");
+        const k = X=="E" ? (st.axis=="R/L" ? "(r)" : "(f)") : "";
+        return `${a}面の2つ・${b}面の2つをそれぞれ交換${k}`;
+    }
+    return `${st.type[0]}個のエッジがずれている`;
+}
 
 function eoSearchKeys(text) {
     const t = text.replace(/[’‘`´]/g, "'").toUpperCase();
@@ -3475,6 +3527,10 @@ function flashTo(el) {
 function treeJump(drId) {
     const ul = document.getElementById("dr_"+drId);
     if (!ul) return;
+    if (!ul.closest("li.eo-item")) {
+        const eoUl = ul.closest("#eo_hidden_container > ul");
+        if (eoUl && eoUl.showEO) eoUl.showEO();
+    }
     const eoLi = ul.closest("li.eo-item");
     if (eoLi) treeOpen(eoLi, true);
     for (let e = ul.parentElement; e && e!=elDRs; e = e.parentElement) if (e.tagName=="DETAILS") e.open = true;
@@ -3522,7 +3578,7 @@ function resultsEnd() {
     edhRenderFilters();
     treeSortNow();
     treeHideEmpty([...treeEO.values()].some(t => t.n>0));
-    if (edhRank.statusText().startsWith("インサート探索中")) edhRank.status("");
+    if (edhRank.statusText().includes("探索中")) edhRank.status("");
 }
 {
     // Best solution の内訳の開閉
@@ -3846,6 +3902,7 @@ const Player = (() => {
         elPlay.innerHTML = playing
             ? `<svg viewBox="0 0 24 24"><path d="M6 4.5h4.2v15H6zM13.8 4.5H18v15h-4.2z"/></svg>`
             : `<svg viewBox="0 0 24 24"><path d="M7 4.5v15L19.5 12z"/></svg>`;
+        elVar.hidden = !varData();
         elPlay.setAttribute("aria-label", playing ? "一時停止" : "再生");
         elScrub.max = r.moves.length;
         elScrub.value = pos;
@@ -4087,8 +4144,294 @@ const Player = (() => {
         }
         return Object.values(faces).every(x => x.size==1);
     };
+    // 今の行を「同値変形」に渡す。前後の手は、同じ側のとなりの行から2手まで
+    const elVar = el("player_variants");
+    const varData = () => {
+        const r = rows[cur];
+        if (!r || r.standalone || r.moves.length<2) return null;
+        const toks = r.moves.map(m => m.tok);
+        const axisOf = x => (x.comment.replace(/<[^>]*>/g, " ").match(/U\/D|F\/B|R\/L/) || [])[0];
+        let ctx = null;
+        for (let i=cur-1; i>=0 && !ctx; i--) if (/^DR/.test(rows[i].label)) ctx = axisOf(rows[i]);
+        const axis = Tools.axisOf(toks, ctx);
+        if (!axis || !ctx) return null;
+        const near = d => {
+            for (let i=cur+d; i>=0 && i<rows.length; i+=d) if (!rows[i].standalone && rows[i].inv==r.inv && rows[i].moves.length) {
+                const a = rows[i].moves.map(m => m.tok).filter(t => /^[URFDLB]/.test(t));
+                return d<0 ? a.slice(-2) : a.slice(0, 2);
+            }
+            return [];
+        };
+        return {moves: toks, axis, pre: near(-1), post: near(1)};
+    };
+    elVar.addEventListener("click", () => { const d = varData(); if (d) { close(); Tools.openVariants(d); } });
     const jump = (i, toEnd) => { playing = false; finishAnim(); cur = i; pos = toEnd ? rows[i].moves.length : 0; showRow(); };
-    return {open, tokens, parseMove, _solved: solved, _jump: jump, _rows: () => rows, _cur: () => cur};
+    return {open, tokens, parseMove, _solved: solved, _jump: jump, _rows: () => rows, _cur: () => cur, _varData: varData};
+})();
+
+// ===== 道具: 同値変形 / スライスインサート / EO の見逃しチェック =====
+const Tools = (() => {
+    const el = id => document.getElementById(id);
+    const modal = el("tools_modal");
+    let helper = null, seq = 0;
+    const waiting = new Map();
+    const ask = data => new Promise(resolve => {
+        if (!helper) {
+            helper = new Worker("worker.js?v=20261224b");
+            helper.onmessage = e => {
+                const d = e.data;
+                if (d.type!="tool") return;
+                const f = waiting.get(d.seq);
+                waiting.delete(d.seq);
+                if (f) f(d.result);
+            };
+            helper.onerror = () => {
+                for (const f of waiting.values()) f({error: "worker"});
+                waiting.clear();
+                helper = null;
+            };
+        }
+        const id = ++seq;
+        waiting.set(id, resolve);
+        helper.postMessage({...data, seq: id});
+    });
+    const esc = t => String(t).replace(/[&<>"]/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;"}[c]));
+    const strip = t => t.replace(/\/\/.*$/gm, " ").replace(/[’‘`´]/g, "'").replace(/2'/g, "2").toUpperCase();
+    // "R U (F2 D)" → {normal, inverse, rest}。rest は読めなかった文字
+    const parse = text => {
+        const t = strip(text), normal = [], inverse = [];
+        let depth = 0;
+        const rest = t.replace(/([FBRLUD])([2']?)|([()])/g, (all, f, k, b) => {
+            if (b) depth = b=="(" ? 1 : 0;
+            else (depth ? inverse : normal).push(f+k);
+            return " ";
+        }).replace(/\s+/g, "");
+        return {normal, inverse, rest};
+    };
+    const rev = a => a.slice().reverse().map(m => m.length==1 ? m+"'" : m[1]=="'" ? m[0] : m);
+    const show = x => (x.inverse.length ? `(${x.inverse.join(" ")})` : "")+(x.inverse.length && x.normal.length ? " " : "")+x.normal.join(" ");
+    const scramble = () => { const p = parse(elInput.value); return [...rev(p.inverse), ...p.normal]; };
+    const AXES = {"U/D": "UD", "F/B": "FB", "R/L": "RL"};
+    // quarter turn の面から DR の軸を決める。half turn だけなら ctx
+    const axisOf = (moves, ctx) => {
+        if (moves.some(m => !/^[URFDLB][2']?$/.test(m))) return null;
+        const q = new Set(moves.filter(m => m[1]!="2").map(m => m[0]));
+        if (q.size==0) return ctx || "U/D";
+        const a = Object.keys(AXES).filter(k => [...q].every(f => AXES[k].includes(f)));
+        return a.length ? a[0] : null;
+    };
+    const msg = (box, t) => { box.innerHTML = `<p class="tool-msg">${t}</p>`; };
+    const ERR = {
+        worker: "計算を開始できませんでした。ページを読み込み直してください。",
+        long: "手数が多すぎます。",
+    };
+
+    // ---- 画面の切り替え ----
+    const TABS = ["var", "ins", "eo"];
+    const pickTab = t => {
+        for (const k of TABS) {
+            el("tool_tab_"+k).setAttribute("aria-selected", k==t);
+            el("tool_"+k).hidden = k!=t;
+        }
+    };
+    const open = t => {
+        pickTab(t);
+        const s = scramble();
+        for (const b of modal.querySelectorAll(".tool-scr")) b.textContent = s.length ? s.join(" ") : "(スクランブル欄が空です)";
+        if (t=="eo") eoLoad();
+        modal.hidden = false;
+        el("tools_close").focus();
+    };
+    const close = () => { modal.hidden = true; };
+    for (const k of TABS) {
+        el("tool_tab_"+k).addEventListener("click", () => open(k));
+        el("tool_open_"+k).addEventListener("click", () => open(k));
+    }
+    el("tools_close").addEventListener("click", close);
+    modal.addEventListener("click", e => { if (e.target==modal) close(); });
+    document.addEventListener("keydown", e => { if (e.key=="Escape" && !modal.hidden) close(); });
+
+    // ---- 同値変形 ----
+    const vIn = el("var_input"), vPre = el("var_pre"), vPost = el("var_post"), vAxis = el("var_axis"), vE = el("var_ignore"), vOut = el("var_out");
+    let vRun = 0;
+    const runVar = async () => {
+        const p = parse(vIn.value), a = parse(vPre.value), b = parse(vPost.value);
+        if (p.inverse.length+a.inverse.length+b.inverse.length) return msg(vOut, "括弧は使えません。normal か inverse のどちらか片側の手順を入れてください。");
+        if (p.rest || a.rest || b.rest) return msg(vOut, `読めない文字があります: ${esc(p.rest+a.rest+b.rest)}`);
+        if (!p.normal.length) return msg(vOut, "手順を入れてください。");
+        const axis = vAxis.value=="auto" ? axisOf(p.normal, null) : vAxis.value;
+        const bad = () => msg(vOut, "DR の中の手順だけを変形できます。quarter turn は1つの軸の面(U/D 軸なら U と D)だけにしてください。");
+        if (!axis) return bad();
+        const run = ++vRun;
+        msg(vOut, "計算中…");
+        const r = await ask({tool: "variants", moves: p.normal, axis, ignoreE: vE.checked, pre: a.normal, post: b.normal});
+        if (run!=vRun) return;
+        if (r.error=="axis") return bad();
+        if (r.error) return msg(vOut, r.error=="long" ? "変形する手順は12手までです。" : ERR[r.error] || esc(r.error));
+        const X = {"U/D": "E", "F/B": "S", "R/L": "M"}[axis];
+        const ctx = a.normal.length+b.normal.length>0;
+        const src = r.input.join(" ");
+        const items = r.items.filter(x => x.moves.join(" ")!=src);
+        const best = items.length ? items[0].tot : Infinity;
+        const same = items.find(x => x.same);
+        const sameNote = best<r.nTot && same && same.tot>best ? `。中層まで完全に同じ形では ${Math.min(same.tot, r.nTot)}手` : best<r.nTot && !same ? "。中層まで完全に同じ短い形はありません" : "";
+        let h = `<p class="tool-sum">${best<r.nTot ? `<b>${r.nTot}手 → ${best}手</b> に短くできます` : "これより短い同値の手順はありません"}${ctx ? "(前後の手との打ち消しを含む)" : ""}${sameNote}。同じ長さ以下の別の形: ${Math.max(0, r.total-1)}個<span class="sub">${axis} 軸 DR の手順として計算</span></p>`;
+        h += `<ul class="tool-list">`+items.map((x, i) => {
+            const n = ctx ? `${x.tot}手 <small>(この部分 ${x.len})</small>` : `${x.len}手`;
+            const tag = x.same ? `<span class="tag is-success is-light">完全に同じ</span>` : `<span class="tag is-light">${X}層: ${sliceStateText(X, x.e)}</span>`;
+            const hold = x.k ? `<span class="tag is-warning is-light">このあと ${r.holds[x.k]} に持ち替えて続ける</span>` : "";
+            return `<li${i>=20 ? " hidden" : ""}><span class="tool-mv">${x.moves.join(" ") || "(手なし)"}</span><span class="tool-n${x.tot<r.nTot ? " is-good" : ""}">${n}</span><span class="tool-tags">${tag}${hold}</span></li>`;
+        }).join("")+`</ul>`;
+        if (items.length>20) h += `<button type="button" class="button is-small is-light tool-more">残り ${items.length-20} 件を表示</button>`;
+        vOut.innerHTML = h;
+    };
+    el("var_run").addEventListener("click", runVar);
+    for (const x of [vE, vAxis]) x.addEventListener("change", () => { if (vIn.value.trim()) runVar(); });
+    for (const x of [vIn, vPre, vPost]) x.addEventListener("keydown", e => { if (e.key=="Enter") { e.preventDefault(); runVar(); } });
+    modal.addEventListener("click", e => {
+        const b = e.target.closest(".tool-more");
+        if (!b) return;
+        for (const li of b.parentElement.querySelectorAll("li[hidden]")) li.hidden = false;
+        b.remove();
+    });
+    const openVariants = d => {
+        vIn.value = d.moves.join(" ");
+        vPre.value = d.pre.join(" ");
+        vPost.value = d.post.join(" ");
+        vAxis.value = d.axis;
+        open("var");
+        runVar();
+    };
+
+    // ---- スケルトンへのスライスインサート ----
+    const iIn = el("ins_input"), iOut = el("ins_out");
+    let iRun = 0;
+    const runIns = async () => {
+        const s = scramble(), p = parse(iIn.value);
+        if (!s.length) return msg(iOut, "先にスクランブル欄にスクランブルを入れてください。");
+        if (p.rest) return msg(iOut, `読めない文字があります: ${esc(p.rest)}`);
+        if (!p.normal.length && !p.inverse.length) return msg(iOut, "スケルトンを入れてください。");
+        const run = ++iRun;
+        msg(iOut, "計算中…");
+        const r = await ask({tool: "insert", scramble: s, normal: p.normal, inverse: p.inverse});
+        if (run!=iRun) return;
+        if (r.error=="corner") return msg(iOut, "コーナーがそろっていません。スライスインサートはコーナーがそろったスケルトンに使います。");
+        if (r.error) return msg(iOut, r.error=="long" ? "スケルトンは30手までです。" : ERR[r.error] || esc(r.error));
+        const sk = r.skeleton.length;
+        if (r.done) return msg(iOut, `インサートなしでそろっています(${sk}手)。`);
+        if (!r.items.length) return msg(iOut, `4か所以内・+5手以内のスライスインサートではそろいませんでした(スケルトン ${sk}手)。`);
+        const left = ["E", "M", "S"].filter(X => !r.left[X] || r.left[X].type!="t").map(X => `${X}: ${sliceStateText(X, r.left[X])}`).join(" / ");
+        let h = `<p class="tool-sum"><b>最短 ${r.items[0].solution.length}手</b>(スケルトン ${sk}手)。見つかった入れ方 ${r.total}個<span class="sub">残り: ${left || "センターだけ"}</span></p><ul class="tool-list">`;
+        h += r.items.map((x, i) => {
+            const mk = new Map();
+            for (const y of x.insert) mk.set(y.pos, (mk.get(y.pos) || "")+y.mark);
+            const txt = [];
+            for (let j=0; j<=sk; j++) {
+                if (mk.has(j)) txt.push(`<b class="ins-mark">${esc(mk.get(j))}</b>`);
+                if (j<sk) txt.push(r.skeleton[j]);
+            }
+            const seen = new Set();
+            const u = a => a.filter(y => !seen.has(y.mark) && seen.add(y.mark)).map(y => `<b class="ins-mark">${esc(y.mark)}</b>=${y.move}`).join(" ");
+            let vr = "";
+            if (x.vr && x.vr.ht.length) {
+                const q = u(x.vr.qt), ht = u(x.vr.ht);
+                vr = `<p class="vr-line"><b>VR</b> ${q ? q+" → " : ""}残り: ${x.vr.slice}層 ${sliceStateText(x.vr.slice, x.vr.state)} → ${ht}</p>`;
+                seen.clear();
+            }
+            return `<li${i>=10 ? " hidden" : ""}><span class="tool-mv">${txt.join(" ")}</span><span class="tool-n">${x.solution.length}手</span>
+                <div class="tool-det"><p>${u(x.insert)}</p>${vr}<p class="tool-sol">${x.solution.join(" ")}</p></div></li>`;
+        }).join("")+`</ul>`;
+        if (r.items.length>10) h += `<button type="button" class="button is-small is-light tool-more">残り ${r.items.length-10} 件を表示</button>`;
+        iOut.innerHTML = h;
+    };
+    el("ins_run").addEventListener("click", runIns);
+
+    // ---- EO の見逃しチェック ----
+    const EKEY = "dr_finder_eochk";
+    const eIn = el("eochk_input"), eMax = el("eochk_max"), eOut = el("eochk_out");
+    let eRun = 0, eFor = null;
+    const eoStore = () => { try { return JSON.parse(localStorage.getItem(EKEY)) || []; } catch (e) { return []; } };
+    const eoLoad = () => {
+        const k = scramble().join(" ");
+        if (k==eFor) return;
+        eFor = k;
+        const x = eoStore().find(y => y.scr==k);
+        eIn.value = x ? x.text : "";
+        eOut.innerHTML = "";
+    };
+    const eoSave = () => {
+        if (!eFor) return;
+        const l = eoStore().filter(y => y.scr!=eFor);
+        if (eIn.value.trim()) l.unshift({scr: eFor, text: eIn.value});
+        try { localStorage.setItem(EKEY, JSON.stringify(l.slice(0, 50))); } catch (e) {}
+    };
+    // 書き方の違いをそろえる: 平行な手の順番と、最後の quarter turn の向き
+    const PAIR = {U: "UD", D: "UD", F: "FB", B: "FB", R: "RL", L: "RL"};
+    const canonSide = a => {
+        const w = a.slice();
+        for (let i=0; i+1<w.length; i++) if (PAIR[w[i][0]]==PAIR[w[i+1][0]] && w[i][0]>w[i+1][0]) [w[i], w[i+1]] = [w[i+1], w[i]];
+        for (let i=w.length-1; i>=0 && PAIR[w[i][0]]==PAIR[w[w.length-1][0]]; i--) if (w[i][1]=="'") w[i] = w[i][0];
+        return w.join(" ");
+    };
+    const canon = x => `(${canonSide(x.inverse)})${canonSide(x.normal)}`;
+    const typeOf = x => {
+        const a = x.normal.length, b = x.inverse.length;
+        return a && b ? `NISS ${Math.min(a, b)}+${Math.max(a, b)}` : b ? "straight(inverse)" : "straight(normal)";
+    };
+    // 結果のツリーにある EO なら、その行へ移動できる
+    const treeLi = x => {
+        const k = eoSearchKeys(show(x)).canonical;
+        return [...elDRs.querySelectorAll(":scope > li.eo-item")].find(li => li.dataset.eoKey==k);
+    };
+    const runEO = async () => {
+        const s = scramble();
+        if (!s.length) return msg(eOut, "先にスクランブル欄にスクランブルを入れてください。");
+        eoSave();
+        const lines = eIn.value.split("\n").map(t => ({text: t.replace(/\/\/.*$/, "").trim(), ...parse(t)})).filter(x => x.normal.length+x.inverse.length);
+        const max = +eMax.value;
+        const run = ++eRun;
+        msg(eOut, "計算中…");
+        const r = await ask({tool: "eo", scramble: s, maxDepth: max, list: lines.map(x => ({normal: x.normal, inverse: x.inverse}))});
+        if (run!=eRun) return;
+        if (r.error) return msg(eOut, ERR[r.error] || esc(r.error));
+        const all = r.eos.map(x => ({...x, n: x.normal.length+x.inverse.length, key: canon(x)}));
+        const mine = new Set(lines.map(canon));
+        const got = all.filter(x => mine.has(x.key)), gotId = new Set(got.map(x => x.id));
+        const miss = all.filter(x => !gotId.has(x.id));
+        for (const x of miss) x.eq = got.find(y => x.htr.includes(y.id) || y.htr.includes(x.id));
+        const known = new Set(all.map(x => x.key));
+        const notEO = lines.filter((x, i) => r.checked[i].length==0);
+        const outside = lines.filter((x, i) => r.checked[i].length>0 && !known.has(canon(x)));
+        const eqN = miss.filter(x => x.eq).length;
+        let h = `<p class="tool-sum">${max}手以下の EO ${all.length}個のうち <b>${got.length}個</b> を見つけています。見逃し <b>${miss.length}個</b>${eqN ? `(うち ${eqN}個は、見つけた EO と HTR 的に等価)` : ""}<span class="sub">はじめの bad edge: ${Object.entries(r.bad).map(([a, n]) => `${a} ${n}`).join(" / ")}</span></p>`;
+        if (notEO.length) h += `<p class="tool-warn">EO になっていない行: ${notEO.map(x => esc(x.text)).join(" 、 ")}</p>`;
+        if (outside.length) h += `<p class="tool-warn">EO ですが一覧にない行(${max+1}手以上、または遠回りのもの): ${outside.map(x => esc(x.text)).join(" 、 ")}</p>`;
+        const lens = [...new Set(all.map(x => x.n))].sort((a, b) => a-b);
+        for (const n of lens) {
+            const g = all.filter(x => x.n==n), m = miss.filter(x => x.n==n);
+            h += `<details class="eochk-g"${n<=4 ? " open" : ""}><summary>${n}手: ${g.length-m.length}/${g.length}個${m.length ? ` — 見逃し ${m.length}個` : " — 全部見つけています"}</summary>`;
+            m.sort((a, b) => !!a.eq-!!b.eq || a.axis.localeCompare(b.axis) || typeOf(a).localeCompare(typeOf(b)));
+            h += `<ul class="tool-list">`+m.map(x => `<li><button type="button" class="tool-mv eochk-go" data-k="${esc(show(x))}">${esc(show(x))}</button><span class="tool-n">${x.axis}</span><span class="tool-tags"><span class="tag is-light">${typeOf(x)}</span>${x.eq ? `<span class="tag is-success is-light">${esc(show(x.eq))} と等価</span>` : ""}</span></li>`).join("")+`</ul></details>`;
+        }
+        eOut.innerHTML = h;
+        for (const b of eOut.querySelectorAll(".eochk-go")) if (!treeLi(parse(b.dataset.k))) { b.disabled = true; }
+    };
+    el("eochk_run").addEventListener("click", runEO);
+    eIn.addEventListener("change", eoSave);
+    eOut.addEventListener("click", e => {
+        const b = e.target.closest(".eochk-go");
+        const li = b && treeLi(parse(b.dataset.k));
+        if (!li) return;
+        close();
+        elEOSearch.value = b.dataset.k;
+        runEOSearch();
+        setTab("edh");
+        treeOpen(li, true);
+        li.scrollIntoView({block: "start"});
+        li.classList.add("jump-hit");
+        setTimeout(() => li.classList.remove("jump-hit"), 1600);
+    });
+    return {open, openVariants, axisOf, _canon: canon, _parse: parse, _helper: () => helper};
 })();
 
 // 共有リンクで開いたときは、そのスクランブルをすぐ探す

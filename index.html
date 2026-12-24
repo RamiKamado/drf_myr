@@ -134,6 +134,11 @@
 
 (L U' F) // EO (F/B) (3/3)" rows="3"></textarea>
           <p class="sub" style="margin-top: 6px">途中までの解も続けて書けます。( ) の中は inverse、// の後ろはコメント。</p>
+          <div class="tool-btns" role="group" aria-label="道具">
+            <button type="button" id="tool_open_var" class="button is-small is-light" title="DR の手順と同じ働きの、短い手順や別の形を探す">同値変形</button>
+            <button type="button" id="tool_open_ins" class="button is-small is-light" title="自分のスケルトンに入れるスライスを探す">スライスインサート</button>
+            <button type="button" id="tool_open_eo" class="button is-small is-light" title="自分で見つけた EO と照らし合わせる">EO見逃しチェック</button>
+          </div>
           <details class="keyboard">
             <summary>キーボード</summary>
             <div class="keyrow"><button type="button" class="key">F</button><button type="button" class="key">B</button><button type="button" class="key">R</button><button type="button" class="key">L</button><button type="button" class="key">U</button><button type="button" class="key">D</button></div>
@@ -259,6 +264,15 @@
           <details class="group" data-desktop-open>
             <summary>探索 <small>手数・件数・NISS</small></summary>
             <div class="group-body">
+              <div>
+                <p class="field-label-s">広域探索(EDH / non-EDH)</p>
+                <div class="select is-small is-fullwidth"><select id="wide_level" aria-label="広域探索">
+                  <option value="0">使わない(下の設定どおり)</option>
+                  <option value="1">標準(+2秒ほど)</option>
+                  <option value="2">広め(+5〜30秒)</option>
+                </select></div>
+                <p class="sub" style="margin-top: 6px">下の手数・件数の上限を超えて裏で調べ、最短に近いルートだけを足します。標準は EO を1手、RZP と DR を2手、sEO を1手深く。広めはさらに RZP・DR-Xs を1手深くします。</p>
+              </div>
               <label class="check">
                 <input type="checkbox" id="rzp_use">
                 <span><b>RZP を経由する</b><small>人が見つけやすい DR になりやすくなります。</small></span>
@@ -905,8 +919,44 @@
           .pl-ctrl svg { width: 24px; height: 24px; fill: currentColor; }
           .pl-sub { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
           .pl-sub select { font-size: 12px; }
-          #history_modal { position: fixed; inset: 0; z-index: 60; background: rgba(20, 24, 33, .45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; }
-          #history_modal[hidden] { display: none; }
+          #history_modal, #tools_modal { position: fixed; inset: 0; z-index: 60; background: rgba(20, 24, 33, .45); display: flex; align-items: flex-start; justify-content: center; padding: 6vh 12px; }
+          #history_modal[hidden], #tools_modal[hidden] { display: none; }
+          .tool-btns { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+          .tool-tabs { display: flex; border-bottom: 1px solid var(--line); padding: 0 8px; }
+          .tool-tabs button { flex: 1 1 auto; background: none; border: 0; border-bottom: 3px solid transparent; padding: 10px 6px 7px; font: inherit; font-size: 13.5px; color: var(--muted); cursor: pointer; }
+          .tool-tabs button[aria-selected="true"] { color: var(--ink); font-weight: 700; border-bottom-color: #3563d4; }
+          .tool-body { overflow-y: auto; padding: 14px 16px 18px; }
+          .tool-pane[hidden] { display: none; }
+          .tool-pane > .sub { margin: 0 0 10px; }
+          .tool-pane label { display: block; font-size: 12.5px; font-weight: 600; color: var(--muted); }
+          .tool-pane .input, .tool-pane .textarea { font-size: 16px; margin-top: 3px; }
+          .tool-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
+          .tool-act { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 10px 0 12px; }
+          .tool-act label { display: inline-flex; align-items: center; gap: 6px; }
+          .tool-act select { font-size: 14px; }
+          .tool-scr { font-weight: 700; color: var(--ink); overflow-wrap: anywhere; }
+          .tool-msg { color: var(--muted); font-size: 14px; margin: 0; }
+          .tool-sum { font-size: 14px; margin: 0 0 8px; }
+          .tool-sum .sub { display: block; margin-top: 2px; }
+          .tool-warn { font-size: 13px; margin: 0 0 8px; color: #8a4b00; overflow-wrap: anywhere; }
+          .tool-list { list-style: none; margin: 0; padding: 0; }
+          .tool-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; padding: 8px 0; border-top: 1px solid #edf0f4; }
+          .tool-list li[hidden] { display: none; }
+          .tool-mv { font-weight: 600; font-size: 14.5px; overflow-wrap: anywhere; text-align: left; }
+          button.tool-mv { background: none; border: 0; padding: 0; font-family: inherit; color: #2a4fae; cursor: pointer; }
+          button.tool-mv:disabled { color: inherit; cursor: default; }
+          .tool-n { font-size: 13px; font-weight: 700; white-space: nowrap; }
+          .tool-n.is-good { color: #1f7a4a; }
+          .tool-tags, .tool-det { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px; }
+          .tool-tags .tag { height: auto; min-height: 2em; white-space: normal; }
+          .tool-det { display: block; font-size: 13px; }
+          .tool-det p { margin: 0; }
+          .tool-sol { color: var(--muted); overflow-wrap: anywhere; }
+          .tool-more { margin-top: 8px; }
+          .vr-line { font-size: 12.5px; margin: 2px 0; color: #4a5568; }
+          .eochk-g { margin-top: 6px; }
+          .eochk-g > summary { cursor: pointer; font-weight: 700; font-size: 14px; padding: 6px 0; }
+          .ar-fake { color: #a14a00; font-weight: 700; }
           .hist-panel { background: #fff; border-radius: 12px; width: min(680px, 100%); max-height: 84vh; display: flex; flex-direction: column; box-shadow: 0 12px 40px rgba(0,0,0,.25); }
           .hist-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px; border-bottom: 1px solid var(--line); gap: 8px; }
           .hist-head h2 { margin: 0; font-size: 16px; font-weight: 700; }
@@ -1266,6 +1316,9 @@
             <dt>良 subset / 重い subset</dt><dd>良は、12手以下の DR のうち 0c0、4a1 4e、4a2 4e、4b2 2e、2c3 2e、2c3 4e。重いは 0c3、0c4、4a4、4b4、4b5、2c5。<a href="https://blog.uesyuu.com/post/2025-12-03-dr-tips/">基準</a>・<a href="https://blog.uesyuu.com/post/2023-11-23-htr-subsets/">subset の解説</a></dd>
             <dt>等価EO</dt><dd>HTR 的に等価な EO どうしは、反対側に移ったあとの配置も、同じ手で作った DR の subset も同じです。片方を調べれば済みます。<a href="https://note.com/squid_sushi/n/na66314f22980">いかのおすしさんの記事</a></dd>
             <dt>Double Slice</dt><dd>HTR を作ったあと、2つのスライスのエッジだけが残った状態。2つの軸それぞれにスライスを入れて解きます。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
+            <dt>VR(Vierergruppe Reduction)</dt><dd>quarter turn のスライス(E, E')を先に入れて half turn のスライス(E2)だけでそろう形にし、そのあと E2 を入れる見方。残りの形は t(そろい)・g(対角交換)・r(R面とL面の中で交換)・f(F面とB面の中で交換)。<a href="https://note.com/ironcuber333/n/n2fb77028afc3">ironcuber333さんの記事</a></dd>
+            <dt>同値変形(HSI / BF / QSI / TSI)</dt><dd>スライスをはさんで面の名前を付け替え、同じ働きの短い手順にすること。HSI は完全に同じ手順、BF は中層だけが変わる手順になります。BF は残り1スライスのインサートより前で使います。<a href="https://shota-cube.hatenablog.com/entry/2025/06/27/230056">HSI/BF</a>・<a href="https://shota-cube.hatenablog.com/entry/2025/12/04/000000">QSI/TSI</a>(shotaさんの記事)</dd>
+            <dt>fake AR</dt><dd>AR-0c0e でも、DRM の bad corner が奇数(DR-3c2e など)のもの。本当の AR ではありません。<a href="https://shota-cube.hatenablog.com/entry/2024/06/18/170250">shotaさんの記事</a></dd>
             <dt>HTR breaking</dt><dd>HTR のあとに quarter turn を使って短く解く方法。<a href="https://note.com/zuborunrun/n/n7315f1512e09">ズボランさんの記事</a></dd>
           </dl>
         </details>
@@ -1405,6 +1458,51 @@
     <ul id="history_list" class="hist-list"></ul>
   </div>
 </div>
+<div id="tools_modal" hidden role="dialog" aria-modal="true" aria-labelledby="tools_title">
+  <div class="hist-panel">
+    <div class="hist-head">
+      <h2 id="tools_title">道具</h2>
+      <button type="button" id="tools_close" class="button is-small">閉じる</button>
+    </div>
+    <div class="tool-tabs" role="tablist">
+      <button type="button" role="tab" id="tool_tab_var" aria-selected="true">同値変形</button>
+      <button type="button" role="tab" id="tool_tab_ins" aria-selected="false">スライスインサート</button>
+      <button type="button" role="tab" id="tool_tab_eo" aria-selected="false">EO見逃しチェック</button>
+    </div>
+    <div class="tool-body">
+      <div id="tool_var" class="tool-pane">
+        <p class="sub">DR のあとの手順(12手まで)と同じ働きをする、同じ長さ以下の手順を全部探します。HSI・BF・QSI・TSI で作れる形も含みます。</p>
+        <label>変形する手順<input id="var_input" class="input" type="text" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="U F2 D2 L2 D2 R2 B2"></label>
+        <div class="tool-row">
+          <label>直前の手(任意)<input id="var_pre" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="R' F"></label>
+          <label>直後の手(任意)<input id="var_post" class="input" type="text" autocomplete="off" spellcheck="false" placeholder="U R2"></label>
+        </div>
+        <div class="tool-act">
+          <label>DR の軸 <select id="var_axis"><option value="auto">自動</option><option>U/D</option><option>F/B</option><option>R/L</option></select></label>
+          <label><input type="checkbox" id="var_ignore" checked> 中層のずれを許す(スライスインサートの前なら可)</label>
+          <button type="button" id="var_run" class="button is-link is-small">探す</button>
+        </div>
+        <div id="var_out" aria-live="polite"></div>
+      </div>
+      <div id="tool_ins" class="tool-pane" hidden>
+        <p class="sub">コーナーがそろい、スライスのエッジだけが残ったスケルトンに、スライスを4か所まで入れて解きます。スクランブル: <span class="tool-scr"></span></p>
+        <label>スケルトン(( ) の中は inverse、// の後ろはコメント)<textarea id="ins_input" class="textarea" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
+        <div class="tool-act"><button type="button" id="ins_run" class="button is-link is-small">探す</button></div>
+        <div id="ins_out" aria-live="polite"></div>
+      </div>
+      <div id="tool_eo" class="tool-pane" hidden>
+        <p class="sub">自分で見つけた EO を書くと、見逃した EO を並べます。最後の quarter turn の向きは問いません。スクランブル: <span class="tool-scr"></span></p>
+        <label>見つけた EO(1行に1つ。( ) の中は inverse)<textarea id="eochk_input" class="textarea" rows="4" autocomplete="off" spellcheck="false" placeholder="U R F
+(L U') D F"></textarea></label>
+        <div class="tool-act">
+          <label>長さ <select id="eochk_max"><option value="3">3手以下</option><option value="4" selected>4手以下</option><option value="5">5手以下</option></select></label>
+          <button type="button" id="eochk_run" class="button is-link is-small">答え合わせ</button>
+        </div>
+        <div id="eochk_out" aria-live="polite"></div>
+      </div>
+    </div>
+  </div>
+</div>
 <div id="player_modal" hidden role="dialog" aria-modal="true" aria-labelledby="player_title">
   <div class="pl-panel">
     <div class="pl-head">
@@ -1429,11 +1527,12 @@
       </div>
       <div class="pl-sub">
         <label>速さ <select id="player_speed"><option value="0.6">ゆっくり</option><option value="1" selected>ふつう</option><option value="1.8">速い</option></select></label>
+        <button type="button" id="player_variants" class="button is-small is-light" title="この行と同じ働きの手順を探す">同値変形</button>
         <button type="button" id="player_view_reset" class="button is-small is-light">向きをリセット</button>
       </div>
     </div>
   </div>
 </div>
-<script src="script.js?v=20261223a"></script>
+<script src="script.js?v=20261224b"></script>
   </body>
 </html>
