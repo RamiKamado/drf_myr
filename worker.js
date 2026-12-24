@@ -2118,25 +2118,27 @@ function emitDR(scramble, dr, maxFinishDepth, drCases, moveFilter) {
 }
 
 // ===== 広域探索 =====
-//  件数の上限を外し、RZP と DR を設定より深くまで全部調べる。finish は「いまの最短 + WIDE_GAP 手」に収まる深さだけを見る
-//  (DR が長いほど残りの手数は少なく、ほとんどは距離表を1回引くだけで済む)。
-//  最短と同じか1手差のものだけを画面に出し、2手差までのものは、インサート探索で短くなったときに出す。
-const WIDE_GAP = 2, WIDE_SHOW = 1, WIDE_MAX_SHOW = 100;
-// 何手深くするか(EO, RZP, DR の設定に足す手数)と時間の上限。「広め」は標準を終えてから、RZP をもう1手深くする
-const WIDE_LEVELS = {1: {steps: [2], time: 10000}, 2: {steps: [2, 3], time: 30000}};
-const WIDE_EO = 1, WIDE_DR = 2, WIDE_CHUNK = {2: 100, 3: 16};     // 1回に扱う EO の数(深くするほど RZP が増えるので少なく)
+//  1. wideSearch: EO・RZP・DR の手数は設定のまま、件数の上限を外して全部調べ、最短に近いものだけを画面に足す。
+//     finish は「いまの最短 + WIDE_GAP 手」に収まる深さだけを見る(ほとんどは距離表を1回引くだけで済む)。
+//     最短と同じか1手差のものを出し、2手差までのものは、インサート探索で短くなったときに出す。
+//  2. beyondSearch: 設定より深い所を裏で調べる。ルートは画面に出さず、もっと短い解があるかどうかだけを返す。
+const WIDE_GAP = 2, WIDE_SHOW = 1, WIDE_MAX_SHOW = 100, WIDE_TIME = 10000;
+// 裏で設定に足す手数(EO, RZP の段, DR)と時間の上限
+const BEYOND_LEVELS = {1: {steps: [2], time: 8000}, 2: {steps: [2, 3], time: 25000}};
+const BEYOND_EO = 1, BEYOND_DR = 2, WIDE_CHUNK = {0: 200, 2: 100, 3: 16};     // 1回に扱う EO の数(深くするほど RZP が増えるので少なく)
+// 画面に出る手数(DR は EO からの合計)
+const routeDepths = dr => {
+    const eo = dr.rzp.eo.moves, rzp = eo+dr.rzp.moves;
+    return {eo, rzp, dr: rzp+dr.moves};
+};
 const routeText = x => x.eo ? routeText(x.eo)+"/"+x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ")
     : x.rzp ? routeText(x.rzp)+"/("+x.inverse.join(" ")+")"+x.normal.join(" ")
     : x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ");
-function wideSearch(scramble, data, known, level) {
-    const {steps, time} = WIDE_LEVELS[level], deadline = Date.now()+time;
+// EO を eoDepth 手、RZP を RZPMaxDepth+steps 手、DR を drDepth 手まで全部たどり、DR ごとに found を呼ぶ
+function wideScan(scramble, data, known, {eoDepth, steps, drDepth, deadline, found}) {
     const silent = f => { TOOL_SILENT = true; try { return f(); } finally { TOOL_SILENT = false; } };
-    const eos = silent(() => searchEO(scramble, data.EOMaxDepth+WIDE_EO, data.EONiss, Infinity)).map(e => {
-        // 画面にある EO / RZP は、その番号のものを使う
-        const k = routeText(e), old = known.eo.get(k);
-        if (!old) known.eo.set(k, e);
-        return old || e;
-    });
+    // 画面にある EO / RZP は、その番号のものを使う
+    const eos = silent(() => searchEO(scramble, eoDepth, data.EONiss, Infinity)).map(e => known.eo.get(routeText(e)) || e);
     // 今回の段で新しく増える RZP(前の段より深いもの)だけを返す
     const rzpsOf = (list, d0, d1) => {
         const all = data.RZPUse
@@ -2144,30 +2146,50 @@ function wideSearch(scramble, data, known, level) {
             : list.flatMap(eo => XD_AXES.filter(a => a!=eo.axis).map(a => new RZP(scramble, eo, a, [], [], true)).filter(r => applyProbFilter(r, data.ProbFilter)));
         return all.filter(r => r.normal.length+r.inverse.length+r.eo.normal.length+r.eo.inverse.length>d0).map(r => known.rzp.get(routeText(r)) || r);
     };
-    let best = Infinity;
-    for (const f of known.finishes) if (f.stages) best = Math.min(best, routeMoveTotals(f, f.dr).fin);
-    let checked = 0;
+    // EO を小分けにして、使い終わった RZP を残さない(メモリを抑える)
+    let d0 = -1;
+    for (const step of (data.RZPUse ? steps : steps.slice(0, 1))) {
+        const d1 = data.RZPMaxDepth+step, chunk = WIDE_CHUNK[step];
+        for (let i=0; i<eos.length && Date.now()<deadline; i+=chunk) {
+            const rzps = rzpsOf(eos.slice(i, i+chunk), d0, d1);
+            searchDR(scramble, rzps, drDepth, data.DRNiss, Infinity, data.finishMaxDepth, data.RestrictTriggerForm, null, null, {found, deadline});
+        }
+        d0 = d1;
+    }
+}
+// DR に、limit 手以内の finish を付ける。設定の絞り込みに合わなければ null
+function wideFinish(scramble, data, dr, limit) {
+    if (limit<0 || finishStarts(scramble, dr).every(st => finishDistLB(st.C, st.E1, st.E2)>limit)) return null;
+    const finish = searchFinish(scramble, dr, limit);
+    if (!finish) return null;
+    dr.measure(scramble);
+    if (data.DRCases && !data.DRCases.includes(dr.htrSubset)) return null;
+    const fn = finish.normal;
+    finish.stages = analyzeFinish(scramble, dr, fn);
+    finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
+    finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
+    return passMoveFilter(finish, dr, data.MoveFilter) ? finish : null;
+}
+const bestFinishOf = finishes => finishes.reduce((b, f) => f.stages ? Math.min(b, routeMoveTotals(f, f.dr).fin) : b, Infinity);
+// 設定した手数を超えていないか(超えたものは画面に出さない)
+const withinDepths = (d, data) => d.eo<=data.EOMaxDepth && (!data.RZPUse || d.rzp<=data.RZPMaxDepth) && d.dr<=data.DRMaxDepth;
+
+function wideSearch(scramble, data, known) {
+    const deadline = Date.now()+WIDE_TIME;
+    let best = bestFinishOf(known.finishes), checked = 0;
     const news = [];
     const seen = new Set(known.finishes.map(f => routeText(f.dr)));
     const found = dr => {
         checked++;
-        const pre = dr.moves+dr.rzp.moves+dr.rzp.eo.moves;
+        const d = routeDepths(dr);
         // finish の前後の打ち消しで減る分(2手まで)を見込む
-        const limit = Math.min(data.finishMaxDepth, best+WIDE_GAP-pre);
-        if (limit<0) return;
-        if (finishStarts(scramble, dr).every(st => finishDistLB(st.C, st.E1, st.E2)>limit)) return;
+        const limit = Math.min(data.finishMaxDepth, best+WIDE_GAP-d.dr);
+        if (limit<0 || !withinDepths(d, data)) return;
         const key = routeText(dr);
         if (seen.has(key)) return;
-        seen.add(key);
-        const finish = searchFinish(scramble, dr, limit);
+        const finish = wideFinish(scramble, data, dr, limit);
         if (!finish) return;
-        dr.measure(scramble);
-        if (data.DRCases && !data.DRCases.includes(dr.htrSubset)) return;
-        finish.stages = analyzeFinish(scramble, dr, finish.normal);
-        const fn = finish.normal;
-        finish.stages.cancelFirst = fn.length>0 && fn[0][0]==dr.lastMove()[0];
-        finish.stages.cancelLast = fn.length>0 && fn[fn.length-1][0]==dr.firstMove()[0];
-        if (!passMoveFilter(finish, dr, data.MoveFilter)) return;
+        seen.add(key);
         const t = routeMoveTotals(finish, dr).fin;
         if (t<best) best = t;
         finish.hidden = true;
@@ -2175,17 +2197,7 @@ function wideSearch(scramble, data, known, level) {
         // 最短が更新されて見込みのなくなったものは捨てる
         if (news.length>=4000) { const keep = news.filter(x => x.t<=best+WIDE_GAP); news.length = 0; news.push(...(keep.length<3000 ? keep : keep.sort((a, b) => a.t-b.t).slice(0, 3000))); }
     };
-    // EO を小分けにして、使い終わった RZP を残さない(メモリを抑える)
-    let d0 = -1;
-    for (const step of (data.RZPUse ? steps : steps.slice(0, 1))) {
-        const d1 = data.RZPMaxDepth+step;
-        const chunk = WIDE_CHUNK[step];
-        for (let i=0; i<eos.length && Date.now()<deadline; i+=chunk) {
-            const rzps = rzpsOf(eos.slice(i, i+chunk), d0, d1);
-            searchDR(scramble, rzps, data.DRMaxDepth+WIDE_DR, data.DRNiss, Infinity, data.finishMaxDepth, data.RestrictTriggerForm, null, null, {found, deadline});
-        }
-        d0 = d1;
-    }
+    wideScan(scramble, data, known, {eoDepth: data.EOMaxDepth, steps: [0], drDepth: data.DRMaxDepth, deadline, found});
     // 最後に決まった最短をもとに、短い順に画面へ出す
     news.sort((a, b) => a.t-b.t);
     let shown = 0;
@@ -2194,7 +2206,25 @@ function wideSearch(scramble, data, known, level) {
         if (t<=best+WIDE_SHOW && shown<WIDE_MAX_SHOW) { showRoute(scramble, finish, known); shown++; }
         known.finishes.push(finish);
     }
-    return {checked, shown, hidden: known.finishes.filter(f => f.hidden).length, timedOut: Date.now()>=deadline};
+    return {checked, shown, timedOut: Date.now()>=deadline};
+}
+// 設定より深い所に、いまの最短より短い解があるか。あれば手数と、必要な EO / RZP / DR の手数を返す
+function beyondSearch(scramble, data, known, level) {
+    const {steps, time} = BEYOND_LEVELS[level], deadline = Date.now()+time;
+    const now = bestFinishOf(known.finishes);
+    let best = now, over = Infinity, need = null;
+    const found = dr => {
+        const d = routeDepths(dr);
+        if (withinDepths(d, data)) return;
+        const x = Math.max(0, d.eo-data.EOMaxDepth)+(data.RZPUse ? Math.max(0, d.rzp-data.RZPMaxDepth) : 0)+Math.max(0, d.dr-data.DRMaxDepth);
+        // 同じ手数なら、設定を広げる量が少ないものを選ぶ
+        const finish = wideFinish(scramble, data, dr, Math.min(data.finishMaxDepth, best+(x<over ? 1 : 0)-d.dr));
+        if (!finish) return;
+        const t = routeMoveTotals(finish, dr).fin;
+        if (t<now && (t<best || t==best && x<over)) { best = t; over = x; need = d; }
+    };
+    wideScan(scramble, data, known, {eoDepth: data.EOMaxDepth+BEYOND_EO, steps, drDepth: data.DRMaxDepth+BEYOND_DR, deadline, found});
+    return {now, best: need ? best : null, need};
 }
 // ルートを画面に出す。EO・RZP がまだなければ先に出す
 function showRoute(scramble, finish, known) {
@@ -4957,7 +4987,8 @@ function searchXDR(scramble, opt, eos = []) {
             if (used>=opt.seoMaxNumber) break;
             used++;
             st.id = side[0]+used;
-            seos.push({id: st.id, side, c: st.c, e: st.e, mis: st.mis, seo: st.seo, pre: st.pre, fromEO: !!st.fromEO, extra: !st.fromEO && st.seo.length>opt.seoShowDepth || used>400});
+            // extra: 数が多いときは、解が出たものだけ画面に出す
+            seos.push({id: st.id, side, c: st.c, e: st.e, mis: st.mis, seo: st.seo, pre: st.pre, fromEO: !!st.fromEO, extra: used>400});
             const cube = new Cube();
             if (st.pre.length>0) {
                 for (const m of reverse(st.pre)) cube.move(m);
@@ -6302,10 +6333,10 @@ onmessage = e => {
     // 広域探索: 件数の上限の外と、1手深い所まで。画面には最短に近いものだけを足す
     const known = {eo: new Map(eos.map(e => [routeText(e), e])), rzp: new Map(rzps.map(r => [routeText(r), r])),
         shown: new Set([...eos.map(e => e.id), ...rzps.map(r => "r"+r.id)]), finishes: finishLog};
-    if (!onlyXDR && WIDE_LEVELS[data.WideLevel]) {
+    if (!onlyXDR && BEYOND_LEVELS[data.WideLevel]) {
         post({type: "wide_start"});
         flushPost();
-        const r = wideSearch(data.scramble, data, known, data.WideLevel);
+        const r = wideSearch(data.scramble, data, known);
         post({type: "wide_end", ...r});
         flushPost();
     }
@@ -6316,6 +6347,12 @@ onmessage = e => {
         flushPost();
         const r = deepRun(data.scramble, finishLog, deepBudget, data.MoveFilter, known);
         post({type: "deep_end", ...r});
+    }
+    // 設定より深い所は最後に裏で調べる。ルートは出さず、もっと短い解があるかだけを知らせる
+    if (!onlyXDR && BEYOND_LEVELS[data.WideLevel]) {
+        post({type: "beyond_start"});
+        flushPost();
+        post({type: "beyond_end", ...beyondSearch(data.scramble, data, known, data.WideLevel)});
     }
     finishLog = null;
 
@@ -6343,10 +6380,9 @@ onmessage = e => {
             postCands: 1500,        // 種類ごとに finish を調べる候補の数(DR の短い順)
             timeLimit: 15000,
             deepBudget: Math.min(deepBudget, 8000),
-            // 広域探索: sEO を1手深く。「広め」では DR-Xs と DR も1手深く
-            ...(wide>=1 ? {seoMaxDepth: Math.min(3, data.XDR.seoMaxDepth+1), seoMaxNumber: 1500} : {}),
-            ...(wide>=2 ? {xsMaxDepth: data.XDR.xsMaxDepth+1, drMaxDepth: data.XDR.drMaxDepth+1, postTimeLimit: 8000, deepPool: 1500} : {}),
-            seoShowDepth: data.XDR.seoMaxDepth,     // 設定より深い sEO は、解が出たものだけ画面に出す
+            // 広域探索: 手数は設定のまま、調べる件数と時間だけを増やす
+            ...(wide>=1 ? {seoMaxNumber: 1500} : {}),
+            ...(wide>=2 ? {postTimeLimit: 8000, deepPool: 1500, altPerLeaf: 20000, switchStarts: 200, switchPerStart: 40} : {}),
             edhEOMaxDepth: data.EOMaxDepth,
             finishMaxDepth: data.finishMaxDepth,
             drCases: data.XDR.drCases || data.DRCases,

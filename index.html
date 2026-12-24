@@ -267,11 +267,11 @@
               <div>
                 <p class="field-label-s">広域探索(EDH / non-EDH)</p>
                 <div class="select is-small is-fullwidth"><select id="wide_level" aria-label="広域探索">
-                  <option value="0">使わない(下の設定どおり)</option>
-                  <option value="1">標準(+2秒ほど)</option>
-                  <option value="2">広め(+5〜30秒)</option>
+                  <option value="0">使わない</option>
+                  <option value="1">標準</option>
+                  <option value="2">広め(時間がかかります)</option>
                 </select></div>
-                <p class="sub" style="margin-top: 6px">下の手数・件数の上限を超えて裏で調べ、最短に近いルートだけを足します。標準は EO を1手、RZP と DR を2手、sEO を1手深く。広めはさらに RZP・DR-Xs を1手深くします。</p>
+                <p class="sub" style="margin-top: 6px">最大件数で切らずに全部調べ、最短に近いルートを一覧に足します。表示するのは、下で設定した最大手数までのルートだけです。設定より深い所は最後に裏で調べ、もっと短い解があるときは一覧の下でお知らせします(EDH のみ)。</p>
               </div>
               <label class="check">
                 <input type="checkbox" id="rzp_use">
@@ -1177,6 +1177,7 @@
           <div id="solution_pre" style="display: none"></div>
         </div>
 
+        <p id="edh_none" class="card" style="display: none" aria-live="polite"></p>
         <section id="ranking" class="card" style="display: none">
           <div class="card-head rk-head">
             <h2>解の一覧</h2>
@@ -1533,6 +1534,6 @@
     </div>
   </div>
 </div>
-<script src="script.js?v=20261224b"></script>
+<script src="script.js?v=20261224c"></script>
   </body>
 </html>

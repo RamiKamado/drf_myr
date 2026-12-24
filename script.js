@@ -583,8 +583,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261224b");
-    workerX = new Worker("worker.js?v=20261224b");
+    worker = new Worker("worker.js?v=20261224c");
+    workerX = new Worker("worker.js?v=20261224c");
     workerBusy = false;
 }
 
@@ -936,7 +936,7 @@ function search() {
     }
     workerBusy = true;
 
-    let wideNote = "";
+    const rankNotes = [];      // 一覧の下に出す、探索の結果のメモ
     const handleMessage = data => {
         function movesString(x) {
             let s = "";
@@ -1860,13 +1860,30 @@ function search() {
             elDR.appendChild(li);
         }
         if (data.type=="eo_equiv") treeSetEquiv(data.equiv);
-        if (data.type=="wide_start") edhRank.status("広域探索中…(さらに短いルートを探しています)");
+        const addNote = t => { rankNotes.push(t); edhRank.status(rankNotes.join(" / ")); };
+        const working = t => edhRank.status([...rankNotes, t].join(" / "));
+        if (data.type=="wide_start") working("件数の上限の外も探索中…");
         if (data.type=="wide_end") {
-            wideNote = `広域探索: DR ${data.checked.toLocaleString()}件を確認${data.shown>0 ? `、${data.shown}件を追加` : ""}${data.timedOut ? "(時間切れ)" : ""}`;
-            edhRank.status(wideNote);
+            addNote(`広域探索: DR ${data.checked.toLocaleString()}件を確認${data.shown>0 ? `、${data.shown}件を追加` : ""}${data.timedOut ? "(時間切れ)" : ""}`);
         }
-        if (data.type=="deep_start") edhRank.status((wideNote ? wideNote+" / " : "")+"インサート探索中…(短くなったものから差し替えます)");
-        if (data.type=="deep_end") edhRank.status((wideNote ? wideNote+" / " : "")+(data.improved>0 ? `インサート探索: ${data.improved}件が短縮` : "インサート探索: 短縮なし"));
+        if (data.type=="deep_start") working("インサート探索中…(短くなったものから差し替えます)");
+        if (data.type=="deep_end") addNote(data.improved>0 ? `インサート探索: ${data.improved}件が短縮` : "インサート探索: 短縮なし");
+        if (data.type=="beyond_start") working("設定より深い所を裏で探索中…");
+        if (data.type=="beyond_end") {
+            const d = data.need;
+            // 設定を超えるルートは出さず、広げれば見つかることだけを知らせる
+            const up = d ? [["EO", d.eo, +elEOMaxDepth.value], ...(elRZPUse.checked ? [["RZP", d.rzp, +elRZPMaxDepth.value]] : []), ["DR", d.dr, +elDRMaxDepth.value]]
+                .filter(([, n, max]) => n>max).map(([k, n]) => `${k} ${n}手`) : [];
+            const hint = d ? `最大手数を ${up.join("・")} に広げると ${data.best}手の解があります` : "";
+            // 解が1つもないときは一覧が出ないので、別の枠で知らせる
+            if (!Number.isFinite(data.now)) {
+                const none = document.getElementById("edh_none");
+                none.textContent = "いまの設定では、finish までの解が見つかりませんでした。"+(hint ? hint+"。" : "");
+                none.style.display = "";
+            }
+            if (d) addNote(hint);
+            else edhRank.status(rankNotes.join(" / "));
+        }
         if (data.type=="xdr_start") {
             xdrOnStart();
         }
@@ -3564,6 +3581,7 @@ function resultsReset(scr) {
     edhRank.reset();
     treeEO = new Map();
     elDRs.classList.remove("hide-empty");
+    document.getElementById("edh_none").style.display = "none";
     elTreeEmpty.style.display = "none";
     statsEO = {};
     for (const id of ["eo_number_num", "rzp_number_num", "dr_number_num"]) document.getElementById(id).textContent = "";
@@ -4177,7 +4195,7 @@ const Tools = (() => {
     const waiting = new Map();
     const ask = data => new Promise(resolve => {
         if (!helper) {
-            helper = new Worker("worker.js?v=20261224b");
+            helper = new Worker("worker.js?v=20261224c");
             helper.onmessage = e => {
                 const d = e.data;
                 if (d.type!="tool") return;
