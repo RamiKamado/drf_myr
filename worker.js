@@ -1816,7 +1816,7 @@ function rzpDRMSet(types) {
     for (const t of types) set.add(t.split("_")[0]);
     return set;
 }
-function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], probFilter = null, lite = false) {
+function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], probFilter = null, lite = false, stepMax = 99) {
     const X = xdCoords(), {NC, twMove, cbMove, readTw, readCb} = X;
     const T54 = {false: Cube.makeTable(scramble), true: Cube.makeTable(reverse(scramble))};
     const okDRM = rzpDRMSet(specialRZPTypes);
@@ -1914,7 +1914,8 @@ function searchRZP(scramble, eos, maxDepth, niss, maxNum, specialRZPTypes = [], 
 
     for (let depth=0; depth<=maxDepth && rzps.length<maxNum; depth++) {
         post({type: "rzp_depth", depth});
-        for (let d=0; d<=depth; d++) {
+        // d = EO の手数、depth-d = RZP の段だけの手数
+        for (let d=Math.max(0, depth-stepMax); d<=depth; d++) {
             for (eo of eoDepth[d]) {
                 F = frames[eo.axis];
                 for (let depthI=0; depthI<=depth-d; depthI++) {
@@ -2129,20 +2130,20 @@ const BEYOND_EO = 1, BEYOND_DR = 2, WIDE_CHUNK = {0: 200, 2: 100, 3: 16};     //
 // 画面に出る手数(DR は EO からの合計)
 const routeDepths = dr => {
     const eo = dr.rzp.eo.moves, rzp = eo+dr.rzp.moves;
-    return {eo, rzp, dr: rzp+dr.moves};
+    return {eo, step: dr.rzp.moves, rzp, dr: rzp+dr.moves};
 };
 const routeText = x => x.eo ? routeText(x.eo)+"/"+x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ")
     : x.rzp ? routeText(x.rzp)+"/("+x.inverse.join(" ")+")"+x.normal.join(" ")
     : x.axis+"("+x.inverse.join(" ")+")"+x.normal.join(" ");
 // EO を eoDepth 手、RZP を RZPMaxDepth+steps 手、DR を drDepth 手まで全部たどり、DR ごとに found を呼ぶ
-function wideScan(scramble, data, known, {eoDepth, steps, drDepth, deadline, found}) {
+function wideScan(scramble, data, known, {eoDepth, steps, drDepth, stepOver = 0, deadline, found}) {
     const silent = f => { TOOL_SILENT = true; try { return f(); } finally { TOOL_SILENT = false; } };
     // 画面にある EO / RZP は、その番号のものを使う
     const eos = silent(() => searchEO(scramble, eoDepth, data.EONiss, Infinity)).map(e => known.eo.get(routeText(e)) || e);
     // 今回の段で新しく増える RZP(前の段より深いもの)だけを返す
     const rzpsOf = (list, d0, d1) => {
         const all = data.RZPUse
-            ? silent(() => searchRZP(scramble, list, d1, data.RZPNiss, Infinity, data.SpecialRZPTypes, data.ProbFilter, true))
+            ? silent(() => searchRZP(scramble, list, d1, data.RZPNiss, Infinity, data.SpecialRZPTypes, data.ProbFilter, true, rzpStepOf(data)+stepOver))
             : list.flatMap(eo => XD_AXES.filter(a => a!=eo.axis).map(a => new RZP(scramble, eo, a, [], [], true)).filter(r => applyProbFilter(r, data.ProbFilter)));
         return all.filter(r => r.normal.length+r.inverse.length+r.eo.normal.length+r.eo.inverse.length>d0).map(r => known.rzp.get(routeText(r)) || r);
     };
@@ -2172,7 +2173,7 @@ function wideFinish(scramble, data, dr, limit) {
 }
 const bestFinishOf = finishes => finishes.reduce((b, f) => f.stages ? Math.min(b, routeMoveTotals(f, f.dr).fin) : b, Infinity);
 // 設定した手数を超えていないか(超えたものは画面に出さない)
-const withinDepths = (d, data) => d.eo<=data.EOMaxDepth && (!data.RZPUse || d.rzp<=data.RZPMaxDepth) && d.dr<=data.DRMaxDepth;
+const withinDepths = (d, data) => d.eo<=data.EOMaxDepth && (!data.RZPUse || d.rzp<=data.RZPMaxDepth && d.step<=rzpStepOf(data)) && d.dr<=data.DRMaxDepth;
 
 function wideSearch(scramble, data, known) {
     const deadline = Date.now()+WIDE_TIME;
@@ -2216,14 +2217,14 @@ function beyondSearch(scramble, data, known, level) {
     const found = dr => {
         const d = routeDepths(dr);
         if (withinDepths(d, data)) return;
-        const x = Math.max(0, d.eo-data.EOMaxDepth)+(data.RZPUse ? Math.max(0, d.rzp-data.RZPMaxDepth) : 0)+Math.max(0, d.dr-data.DRMaxDepth);
+        const x = Math.max(0, d.eo-data.EOMaxDepth)+(data.RZPUse ? Math.max(0, d.rzp-data.RZPMaxDepth)+Math.max(0, d.step-rzpStepOf(data)) : 0)+Math.max(0, d.dr-data.DRMaxDepth);
         // 同じ手数なら、設定を広げる量が少ないものを選ぶ
         const finish = wideFinish(scramble, data, dr, Math.min(data.finishMaxDepth, best+(x<over ? 1 : 0)-d.dr));
         if (!finish) return;
         const t = routeMoveTotals(finish, dr).fin;
         if (t<now && (t<best || t==best && x<over)) { best = t; over = x; need = d; }
     };
-    wideScan(scramble, data, known, {eoDepth: data.EOMaxDepth+BEYOND_EO, steps, drDepth: data.DRMaxDepth+BEYOND_DR, deadline, found});
+    wideScan(scramble, data, known, {eoDepth: data.EOMaxDepth+BEYOND_EO, steps, stepOver: BEYOND_DR, drDepth: data.DRMaxDepth+BEYOND_DR, deadline, found});
     return {now, best: need ? best : null, need};
 }
 // ルートを画面に出す。EO・RZP がまだなければ先に出す
@@ -6272,6 +6273,9 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
     return posted;
 }
 
+// RZP の段だけの最大手数(99 = 制限なし)
+const rzpStepOf = data => data.RZPStepMax===undefined ? 99 : +data.RZPStepMax;
+
 onmessage = e => {
     const data = e.data;
     if (data.tool) {
@@ -6307,7 +6311,7 @@ onmessage = e => {
     if (onlyXDR) {
         // EDH は別のワーカーが探す
     } else if (data.RZPUse) {
-        rzps = searchRZP(data.scramble, eos, data.RZPMaxDepth, data.RZPNiss, data.RZPMaxNumber, data.SpecialRZPTypes, data.ProbFilter);
+        rzps = searchRZP(data.scramble, eos, data.RZPMaxDepth, data.RZPNiss, data.RZPMaxNumber, data.SpecialRZPTypes, data.ProbFilter, false, rzpStepOf(data));
     } else {
         // searchDR はRZPが完了していることに依存していない。
         rzps = [];

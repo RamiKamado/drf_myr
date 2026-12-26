@@ -40,6 +40,7 @@ const elARMaxDepth = document.getElementById("ar_max_depth");
 const elARMaxNumber = document.getElementById("ar_max_number");
 const elARNiss = document.getElementById("ar_niss");
 const elRZPMaxDepth = document.getElementById("rzp_max_depth");
+const elRZPStep = document.getElementById("rzp_step");     // RZP の段だけの最大手数(99 = 制限なし)
 const elRZPMaxNumber = document.getElementById("rzp_max_number");
 const elRZPNiss = document.getElementById("rzp_niss");
 const elDRMaxDepth = document.getElementById("dr_max_depth");
@@ -368,6 +369,11 @@ for (let i=0; i<=10; i++) {
 }
 elRZPMaxDepth.value = ""+config.rzp_max_depth;
 
+elRZPStep.add(new Option("—", "99"));
+for (let i=0; i<=8; i++) elRZPStep.add(new Option(""+i, ""+i));
+elRZPStep.value = ""+(config.rzp_step===undefined ? 99 : config.rzp_step);
+if (elRZPStep.value=="") elRZPStep.value = "99";
+
 for (let i=1; i<=1024; i*=2) {
     const o = document.createElement("option");
     o.value = ""+i;
@@ -583,8 +589,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261224c");
-    workerX = new Worker("worker.js?v=20261224c");
+    worker = new Worker("worker.js?v=20261227a");
+    workerX = new Worker("worker.js?v=20261227a");
     workerBusy = false;
 }
 
@@ -625,6 +631,7 @@ function search() {
         ar_use: elARUse.checked, ar_max_depth: +elARMaxDepth.value, ar_max_number: +elARMaxNumber.value, ar_niss: elARNiss.value,
         special_rzp_types: specialRZPTypes,
         rzp_max_depth: rzpMaxDepth,
+        rzp_step: +elRZPStep.value,
         rzp_max_number: rzpMaxNumber,
         rzp_niss: rzpNiss,
         dr_max_depth: drMaxDepth,
@@ -1872,7 +1879,7 @@ function search() {
         if (data.type=="beyond_end") {
             const d = data.need;
             // 設定を超えるルートは出さず、広げれば見つかることだけを知らせる
-            const up = d ? [["EO", d.eo, +elEOMaxDepth.value], ...(elRZPUse.checked ? [["RZP", d.rzp, +elRZPMaxDepth.value]] : []), ["DR", d.dr, +elDRMaxDepth.value]]
+            const up = d ? [["EO", d.eo, +elEOMaxDepth.value], ...(elRZPUse.checked ? [["EO+RZP", d.rzp, +elRZPMaxDepth.value], ["RZP の段", d.step, +elRZPStep.value]] : []), ["DR", d.dr, +elDRMaxDepth.value]]
                 .filter(([, n, max]) => n>max).map(([k, n]) => `${k} ${n}手`) : [];
             const hint = d ? `最大手数を ${up.join("・")} に広げると ${data.best}手の解があります` : "";
             // 解が1つもないときは一覧が出ないので、別の枠で知らせる
@@ -1935,6 +1942,7 @@ function search() {
         RZPUse: rzpUse,
         SpecialRZPTypes: specialRZPTypes,
         RZPMaxDepth: rzpMaxDepth,
+        RZPStepMax: +elRZPStep.value,
         RZPMaxNumber: toLimit(rzpMaxNumber),
         RZPNiss: rzpNiss,
         ARUse: elARUse.checked,
@@ -1974,7 +1982,7 @@ for (let e of [
     elEONiss,
     elRZPUse,
     ...Object.values(elSpecialRZP),
-    elRZPMaxDepth,
+    elRZPMaxDepth, elRZPStep,
     elRZPMaxNumber,
     elRZPNiss,
     elARUse, elARMaxDepth, elARMaxNumber, elARNiss,
@@ -2024,6 +2032,7 @@ elReset.addEventListener("click", () => {
     }
     elRZP.style.display = "";
     elRZPMaxDepth.value = "5";
+    elRZPStep.value = "99";
     elRZPMaxNumber.value = "256";
     elRZPNiss.value = "before";
     elARUse.checked = true;
@@ -4195,7 +4204,7 @@ const Tools = (() => {
     const waiting = new Map();
     const ask = data => new Promise(resolve => {
         if (!helper) {
-            helper = new Worker("worker.js?v=20261224c");
+            helper = new Worker("worker.js?v=20261227a");
             helper.onmessage = e => {
                 const d = e.data;
                 if (d.type!="tool") return;
