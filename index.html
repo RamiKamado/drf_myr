@@ -456,7 +456,7 @@
                   <option value="10000">標準(最大10秒)</option>
                   <option value="30000">しっかり(最大30秒)</option>
                 </select></div>
-                <p class="sub" style="margin-top: 6px">HTR を作ったあと、half turn でスライスを1つ(LS)か2つ(Double Slice)だけ残したスケルトンに、EO〜DR の手の途中も含めてスライスを最大4つ入れます。DR からの最短解より短くなることがあります。普通の結果を出したあとに続けて探します。</p>
+                <p class="sub" style="margin-top: 6px">HTR を作ったあと、half turn でスライスを1つ(LS)か2つ(Double Slice)だけ残したスケルトンに、EO〜DR の手の途中も含めてスライスを最大4つ入れます。もう揃っている手順にも、打ち消しで短くなるスライスがないか調べます。DR からの最短解より短くなることがあります。普通の結果を出したあとに続けて探します。</p>
               </div>
               <label class="check">
                 <input type="checkbox" id="htr_breaking">
@@ -1320,7 +1320,7 @@
             <dt>DR-fe-○c○e(RZP-Xs の行)</dt><dd>DR-fe(反転エッジを許す DR)までに直す bad の数。「R/L colors on F/B」なら、R/L の色を F/B 面で見て数えます。fe(位置は合っていて反転しているエッジ)は数に入れず、本数を横に出します。</dd>
             <dt>良 subset / 重い subset</dt><dd>良は、12手以下の DR のうち 0c0、4a1 4e、4a2 4e、4b2 2e、2c3 2e、2c3 4e。重いは 0c3、0c4、4a4、4b4、4b5、2c5。<a href="https://blog.uesyuu.com/post/2025-12-03-dr-tips/">基準</a>・<a href="https://blog.uesyuu.com/post/2023-11-23-htr-subsets/">subset の解説</a></dd>
             <dt>等価EO</dt><dd>HTR 的に等価な EO どうしは、反対側に移ったあとの配置も、同じ手で作った DR の subset も同じです。片方を調べれば済みます。<a href="https://note.com/squid_sushi/n/na66314f22980">いかのおすしさんの記事</a></dd>
-            <dt>Double Slice</dt><dd>HTR を作ったあと、2つのスライスのエッジだけが残った状態。2つの軸それぞれにスライスを入れて解きます。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
+            <dt>Double Slice</dt><dd>HTR を作ったあと、2つのスライスのエッジだけが残った状態。2つの軸それぞれにスライスを入れて解きます。もう揃っている手順でも、2軸のスライスを入れると打ち消しで短くなることがあります。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
             <dt>VR(Vierergruppe Reduction)</dt><dd>quarter turn のスライス(E, E')を先に入れて half turn のスライス(E2)だけでそろう形にし、そのあと E2 を入れる見方。残りの形は t(そろい)・g(対角交換)・r(R面とL面の中で交換)・f(F面とB面の中で交換)。<a href="https://note.com/ironcuber333/n/n2fb77028afc3">ironcuber333さんの記事</a></dd>
             <dt>同値変形(HSI / BF / QSI / TSI)</dt><dd>スライスをはさんで面の名前を付け替え、同じ働きの短い手順にすること。HSI は完全に同じ手順、BF は中層だけが変わる手順になります。BF は残り1スライスのインサートより前で使います。<a href="https://shota-cube.hatenablog.com/entry/2025/06/27/230056">HSI/BF</a>・<a href="https://shota-cube.hatenablog.com/entry/2025/12/04/000000">QSI/TSI</a>(shotaさんの記事)</dd>
             <dt>fake AR</dt><dd>AR-0c0e でも、DRM の bad corner が奇数(DR-3c2e など)のもの。本当の AR ではありません。<a href="https://shota-cube.hatenablog.com/entry/2024/06/18/170250">shotaさんの記事</a></dd>
@@ -1490,7 +1490,7 @@
         <div id="var_out" aria-live="polite"></div>
       </div>
       <div id="tool_ins" class="tool-pane" hidden>
-        <p class="sub">コーナーがそろい、スライスのエッジだけが残ったスケルトンに、スライスを4か所まで入れて解きます。スクランブル: <span class="tool-scr"></span></p>
+        <p class="sub">コーナーがそろったスケルトンに、スライスを4か所まで入れて解きます。もう揃っている手順を入れると、2軸までのスライスで短くなる入れ方を探します。スクランブル: <span class="tool-scr"></span></p>
         <label>スケルトン(( ) の中は inverse、// の後ろはコメント)<textarea id="ins_input" class="textarea" rows="3" autocomplete="off" spellcheck="false"></textarea></label>
         <div class="tool-act"><button type="button" id="ins_run" class="button is-link is-small">探す</button></div>
         <div id="ins_out" aria-live="polite"></div>
@@ -1538,6 +1538,6 @@
     </div>
   </div>
 </div>
-<script src="script.js?v=20261227a"></script>
+<script src="script.js?v=20261227b"></script>
   </body>
 </html>

@@ -589,8 +589,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261227a");
-    workerX = new Worker("worker.js?v=20261227a");
+    worker = new Worker("worker.js?v=20261227b");
+    workerX = new Worker("worker.js?v=20261227b");
     workerBusy = false;
 }
 
@@ -1257,7 +1257,7 @@ function search() {
                 htr: countText(d.htrMoves.length, htrTotal-pre-d.htrMoves.length, htrTotal),
                 ds: countText(d.dsMoves.length, sk-htrTotal-d.dsMoves.length, sk),
                 fin: countText(d.solution.length-sk, 0, d.solution.length),
-                kind: d.slices.length>1 ? "Double Slice" : "LS",
+                kind: d.solved ? "Skeleton" : d.slices.length>1 ? "Double Slice" : "LS",
                 before: st.breaking ? st.breaking.solution.length : st.lsx && st.lsx.solution ? st.lsx.solution.length : null,
             };
         }
@@ -1266,12 +1266,13 @@ function search() {
             let h = "";
             if (d.htrMoves.length>0) h += nodeHtml({moves: d.htrMoves.join(" "), kind: "HTR", count: k.htr});
             const left = d.slices.join(" + ");
-            const metas = [[d.slices.length>1 ? `残り: <b>${left}</b> の2つのスライスだけ` : `残り: <b>${left}</b> スライスだけ`]];
+            const metas = [[d.solved ? "スライスを入れなくても揃う手順" : d.slices.length>1 ? `残り: <b>${left}</b> の2つのスライスだけ` : `残り: <b>${left}</b> スライスだけ`]];
             if (d.htrMoves.length==0) metas[0].push("DR の時点で HTR");
             h += nodeHtml({moves: d.dsMoves.join(" "), kind: k.kind, count: k.ds, metas});
             h += nodeHtml({moves: d.insert.length ? uniqueInserts(d).map(i => `<span class="ins-mark">${i.mark}</span>=${i.move}`).join(" ") : "",
                 kind: "finish", count: k.fin,
                 tags: [`<span class="tag is-light" title="スケルトンにスライスを入れて揃える">slice insertion</span>`,
+                    ...(d.insAxes && d.insAxes.length>1 ? [`<span class="tag is-info is-light" title="2つの軸のスライスを組み合わせ、打ち消しで短くする">Double Slice (${d.insAxes.join(" + ")})</span>`] : []),
                     ...(k.before!==null && k.before>k.total ? [`<span class="tag is-success is-light" title="インサート探索なしの解との差">${k.before} → ${k.total}手</span>`] : [])],
                 extra: `<div class="skeleton"><span class="sk-label">Skeleton (${k.sk})</span>${skeletonText(d, true)}</div>${vrHtml(d)}
                         <div class="skeleton"><span class="sk-label">Solution (${k.total})</span>${d.solution.join(" ")}</div>`});
@@ -1286,13 +1287,13 @@ function search() {
         }
         function finishHow(finish) {
             const st = finish.stages;
-            return !st ? "" : st.deep ? (st.deep.slices.length>1 ? "Double Slice" : "insertion") : st.breaking ? "HTR breaking" : "";
+            return !st ? "" : st.deep ? (st.deep.slices.length>1 || (st.deep.insAxes || []).length>1 ? "Double Slice" : "insertion") : st.breaking ? "HTR breaking" : "";
         }
         function deepStagesText(finish, dr) {
             const st = finish.stages, d = st.deep, k = deepCounts(st, dr);
             const lines = [];
             if (d.htrMoves.length>0) lines.push(`${d.htrMoves.join(" ")} // HTR (${k.htr})`);
-            lines.push(`${d.dsMoves.join(" ")}${d.dsMoves.length ? " " : ""}// ${k.kind} [${d.slices.join(" + ")}] (${k.ds})`);
+            lines.push(`${d.dsMoves.join(" ")}${d.dsMoves.length ? " " : ""}// ${k.kind}${d.slices.length ? ` [${d.slices.join(" + ")}]` : ""} (${k.ds})`);
             lines.push(`Skeleton: ${skeletonText(d, false)} (${k.sk})`);
             lines.push(`${insertText(d)} // finish (${k.fin})`);
             lines.push(`Solution: ${d.solution.join(" ")} (${k.total})`);
@@ -3922,7 +3923,7 @@ const Player = (() => {
         elSide.classList.toggle("is-inv", !!r.inv);
         elComment.innerHTML = r.comment || "";
         elComment.hidden = !r.comment;
-        elCount.textContent = `${pos} / ${r.moves.length} 手`+(r.label=="LS" || r.label=="Double Slice" ? " · スケルトン(スライスはインサート前。そろった形は Solution で)" : "");
+        elCount.textContent = `${pos} / ${r.moves.length} 手`+(r.label=="LS" || r.label=="Double Slice" || r.label=="Skeleton" ? " · スケルトン(スライスはインサート前。そろった形は Solution で)" : "");
         elMoves.innerHTML = r.moves.length
             ? r.moves.map((m, j) => `<span class="${j<pos ? "done" : j==pos && playing ? "now" : ""}">${m.tok}</span>`).join(" ")
             : `<span class="done">(手なし)</span>`;
@@ -4204,7 +4205,7 @@ const Tools = (() => {
     const waiting = new Map();
     const ask = data => new Promise(resolve => {
         if (!helper) {
-            helper = new Worker("worker.js?v=20261227a");
+            helper = new Worker("worker.js?v=20261227b");
             helper.onmessage = e => {
                 const d = e.data;
                 if (d.type!="tool") return;
@@ -4345,10 +4346,10 @@ const Tools = (() => {
         if (r.error=="corner") return msg(iOut, "コーナーがそろっていません。スライスインサートはコーナーがそろったスケルトンに使います。");
         if (r.error) return msg(iOut, r.error=="long" ? "スケルトンは30手までです。" : ERR[r.error] || esc(r.error));
         const sk = r.skeleton.length;
-        if (r.done) return msg(iOut, `インサートなしでそろっています(${sk}手)。`);
+        if (r.done && !r.items.length) return msg(iOut, `インサートなしでそろっています(${sk}手)。スライスを4か所まで入れて短くする方法は見つかりませんでした。`);
         if (!r.items.length) return msg(iOut, `4か所以内・+5手以内のスライスインサートではそろいませんでした(スケルトン ${sk}手)。`);
         const left = ["E", "M", "S"].filter(X => !r.left[X] || r.left[X].type!="t").map(X => `${X}: ${sliceStateText(X, r.left[X])}`).join(" / ");
-        let h = `<p class="tool-sum"><b>最短 ${r.items[0].solution.length}手</b>(スケルトン ${sk}手)。見つかった入れ方 ${r.total}個<span class="sub">残り: ${left || "センターだけ"}</span></p><ul class="tool-list">`;
+        let h = `<p class="tool-sum"><b>最短 ${r.items[0].solution.length}手</b>(スケルトン ${sk}手)。見つかった入れ方 ${r.total}個<span class="sub">${r.done ? "スケルトンはもう揃っています。スライスの打ち消しで短くなるものだけを並べます" : `残り: ${left || "センターだけ"}`}</span></p><ul class="tool-list">`;
         h += r.items.map((x, i) => {
             const mk = new Map();
             for (const y of x.insert) mk.set(y.pos, (mk.get(y.pos) || "")+y.mark);

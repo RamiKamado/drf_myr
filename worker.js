@@ -3583,10 +3583,12 @@ function htrbInit() {
         const x = Q[head++], b = x%24, a = (x/24|0)%A.list.length, c = x/nA|0;
         for (const mi of half) {
             const y = K.id[FIN_CT[mi][K.list[c]]]*nA+A.id[FIN_E1T[mi][A.list[a]]]*24+FIN_E2T[mi][b];
-            if (!inSet[y]) { inSet[y] = 1; Q[tail++] = y; }
+            if (!inSet[y]) { inSet[y] = inSet[x]+1; Q[tail++] = y; }
         }
     }
-    const has = (c, e1, e2) => K.id[c]>=0 && A.id[e1]>=0 && inSet[K.id[c]*nA+A.id[e1]*24+e2]==1;
+    const has = (c, e1, e2) => K.id[c]>=0 && A.id[e1]>=0 && inSet[K.id[c]*nA+A.id[e1]*24+e2]>0;
+    // half turn だけで揃えるときの正確な手数(HTR でなければ 99)
+    const dist = (c, e1, e2) => K.id[c]>=0 && A.id[e1]>=0 && inSet[K.id[c]*nA+A.id[e1]*24+e2] ? inSet[K.id[c]*nA+A.id[e1]*24+e2]-1 : 99;
     // (コーナー, E 層), (U・D 層の辺, E 層) の組での HTR までの最短(より強い下限)
     const dist2 = T => {
         const d = new Int8Array(40320*24).fill(-1), Q2 = new Int32Array(40320*24);
@@ -3605,7 +3607,7 @@ function htrbInit() {
         }
         return d;
     };
-    HTRB = {has, cbd: dist2(FIN_CT), abd: dist2(FIN_E1T)};
+    HTRB = {has, dist, cbd: dist2(FIN_CT), abd: dist2(FIN_E1T)};
     return HTRB;
 }
 const BRK_CACHE = new Map();
@@ -3804,10 +3806,12 @@ let dNextL = new Int32Array(1<<16), dKeyL = new Int32Array(1<<16), dPAL = new In
 
 // スケルトン W(面の回転の列)に、軸 axes のスライスを最大4つ入れて、limit 手以内で解く最短を探す
 //  g1 g2 = Q g4^-1 g3^-1 の両側を突き合わせる(gk = k 番目のインサートを解全体の先頭に直したもの)
-function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
+//  axes が3つのときも、1つの解で使うのは2軸まで(Double Slice)。
+//  room4: 1つ1つの手数の増減の足し算からの、ずれの見込み。大きいほど取りこぼしが減り、時間がかかる
+function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null, room4 = 3) {
     if (!D_REP) dRepInit();
-    const n = W.length, slack = limit-n;
-    if (slack<-2) return null;
+    const n = W.length, slack = limit-n, tol = room4-2;
+    if (slack<-4) return null;
     const codes = Uint8Array.from(W, mvCode);
     // A = W の最初の i 手
     let A = D.id;
@@ -3823,7 +3827,7 @@ function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
             if (last===i-1 || last===i) continue;         // 平行な手をはさんだだけの同じもの
             one[0] = i; one[1] = SLICE_ID[X+k];
             const cost = insertedLength(codes, one, 1)-n;
-            if (cost>slack+2) continue;
+            if (cost>slack+room4) continue;
             sA.push(g); sI.push(dInv(g)); sPos.push(i); sId.push(one[1]); sAx.push(X); sCost.push(cost);
         }
         if (i<n) A = dComp(A, D.P[W[i]], new Uint8Array(30));
@@ -3839,7 +3843,9 @@ function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
     const flat = [0, 0, 0, 0, 0, 0, 0, 0];
     const tryIns = (a, b, c, d) => {
         let k = 0;
-        for (const v of [a, b, c, d]) if (v>=0) { flat[k*2] = sPos[v]; flat[k*2+1] = sId[v]; k++; }
+        let used = 0;
+        for (const v of [a, b, c, d]) if (v>=0) { flat[k*2] = sPos[v]; flat[k*2+1] = sId[v]; used |= 1<<(sId[v]/3|0); k++; }
+        if (used==7) return;
         const len = insertedLength(codes, flat, k);
         if (all ? len>limit : len>=bestLen) return;
         const NAMES = Object.keys(SLICE_ID);
@@ -3867,7 +3873,7 @@ function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
     for (let a=0; a<m; a++) {
         const ga = sA[a];
         add(hashOf(D.id, gR, a*NR), a, -1, sCost[a]);
-        const room = slack+2-sCost[a], pa = sPos[a], xa = sAx[a];
+        const room = slack+room4-sCost[a], pa = sPos[a], xa = sAx[a];
         for (let b=a+1; b<m; b++) {
             if (sCost[b]>room || sPos[b]==pa && sAx[b]==xa) continue;
             const c = sCost[a]+sCost[b];
@@ -3885,7 +3891,7 @@ function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
             const a = dPAL[e], b = dPBL[e];
             // 4つより少ないときは左側だけで数える(同じものを2度数えない)
             if (d>=0 && (b<0 || b>=(c>=0 ? c : d))) continue;
-            if (n+cc+dCostL[e]>bestLen) continue;                 // 隣り合うインサートで1手ぶん縮む余裕を見る
+            if (n+cc+dCostL[e]>bestLen+tol) continue;                 // 隣り合うインサートで1手ぶん縮む余裕を見る
             const ga = a<0 ? D.id : sA[a];
             let ok = true;
             for (let r=0; r<NR && ok; r++) ok = g[x[o+r]]==(b<0 ? ga[R[r]] : ga[gR[b*NR+r]]);
@@ -3896,12 +3902,12 @@ function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null) {
     const Qd = new Uint8Array(30);
     for (let d=0; d<m; d++) {
         const cd = sCost[d];
-        if (n+cd+minPair<=bestLen) look(Q, iR, d*NR, hashOf(Q, iR, d*NR), -1, d, cd);
+        if (n+cd+minPair<=bestLen+tol) look(Q, iR, d*NR, hashOf(Q, iR, d*NR), -1, d, cd);
         dComp(Q, sI[d], Qd);
         const pd = sPos[d], xd = sAx[d];
         for (let c=0; c<d; c++) {
             const cc = cd+sCost[c];
-            if (cc>slack+2 || n+cc+minPair>bestLen || sPos[c]==pd && sAx[c]==xd) continue;
+            if (cc>slack+room4 || n+cc+minPair>bestLen+tol || sPos[c]==pd && sAx[c]==xd) continue;
             const o = c*NR;
             let h = 0;
             for (let r=0, z=0; r<NR; r++, z+=30) h = h+Z[z+Qd[iR[o+r]]]|0;
@@ -3929,15 +3935,15 @@ function insertFinder(scramble, normal, inverse) {
         if (!left[X] || left[X].type!="t") bad.push(X);
     }
     const centerOff = [...Array(6).keys()].some(f => c.C[f*9+4]!=F[f*9+4]);
-    if (bad.length==0 && !centerOff) return {done: true, skeleton: W, left, solution: W};
-    // DR の途中に入れたスライスは最後には別の層に散らばるので、軸は決めつけずに2つの組をすべて試す
-    const pairs = [["E", "M"], ["E", "S"], ["M", "S"]];
+    // もう揃っているときは、スライスを入れて短くなるものだけを探す
+    const done = bad.length==0 && !centerOff;
     let S = Uint8Array.from({length: 30}, (_, i) => i);
     for (const m of scramble) S = dComp(S, D.P[m], new Uint8Array(30));
     const seen = new Set(), res = [];
-    for (const extra of [1, 3, 5]) {
+    for (const extra of done ? [-1] : [1, 3, 5]) {
         const all = [];
-        for (const axes of pairs) deepInsertInto(D, dInv(S), W, rot, axes, W.length+extra, all);
+        // DR の途中に入れたスライスは最後には別の層に散らばるので、軸は決めつけない(1つの解で使うのは2軸まで)
+        deepInsertInto(D, dInv(S), W, rot, ["E", "M", "S"], W.length+extra, all, done ? 5 : 3);
         for (const x of all) {
             const k = x.solution.join(" ")+"|"+x.insert.map(i => i.pos+i.move).join();
             if (!seen.has(k)) { seen.add(k); res.push(x); }
@@ -3952,13 +3958,13 @@ function insertFinder(scramble, normal, inverse) {
     }
     const items = [...bySol.values()].sort((a, b) => a.solution.length-b.solution.length || a.insert.length-b.insert.length).slice(0, 40)
         .map(x => { const insert = markInsertions(x.insert); return {insert, solution: x.solution, vr: vrInfo(scramble, W, insert)}; });
-    return {skeleton: W, left, bad, centerOff, items, total: bySol.size};
+    return {skeleton: W, left, bad, centerOff, done, items, total: bySol.size};
 }
 
 // 1つの DR について、cur 手より短い解をインサートで探す。必ず HTR を作ってから LS / Double Slice に進む
 // 調べ終えたスケルトン(軸ごと)→ 何手以内を探して見つからなかったか。違う DR から同じスケルトンになることが多い
 let DEEP_TRIED = new Map();
-function deepSearch(scramble, dr, cur, deadline) {
+function deepSearch(scramble, dr, cur, deadline, seeds = []) {
     const D = deepInit(), H = htrbInit();
     const rzp = dr.rzp, eo = rzp.eo, axis = dr.axis;
     const N = [...eo.normal, ...rzp.normal, ...dr.normal];
@@ -3988,13 +3994,14 @@ function deepSearch(scramble, dr, cur, deadline) {
     const firstBan = N.length>0 ? fx(N[N.length-1])[0] : "";
     let cut = -1;                 // 初めて HTR になったときの手数(まだなら -1)
     let st = new Uint8Array(30), q = new Uint8Array(30);
+    let seeding = false;
     const leaf = (c, depth) => {
         let k = 0;
         for (const x of cN) buf[k++] = x;
         for (let i=0; i<depth; i++) buf[k++] = cM[path[i]];
         for (const x of cI) buf[k++] = x;
         k = simplifyCodes(buf, k);
-        if (k>limit+1) return;
+        if (k>limit+3) return;
         // 残りのエッジが、どのスライスにあるか(X の後の盤面を、コーナーの向きに合わせて見る)
         const goal = D.goals.get(c), rot = goal.rot;
         st.set(stP);
@@ -4007,15 +4014,19 @@ function deepSearch(scramble, dr, cur, deadline) {
         if (goal.k%2==1 && !axes.includes("E")) axes.push("E");
         if (axes.length==0 && (goal.k || goal.flip)) axes.push("E");
         if (axes.length>2) return;
-        let key = axis+axes.join("");
+        // 1軸で足りる(または、もう揃っている)ときも、別の軸のスライスを組み合わせると打ち消しで短くなることがある
+        const wide = axes.length<2;
+        if (k>limit+(axes.length==0 ? 3 : axes.length==1 ? 2 : 1)) return;
+        const useAxes = wide ? ["E", "M", "S"] : axes;
+        let key = axis+useAxes.join("");
         for (let i=0; i<k; i++) key += String.fromCharCode(64+buf[i]);
         if (DEEP_TRIED.get(key)>=limit) return;
         const W = [];
         for (let i=0; i<k; i++) W.push(mvName(buf[i]));
-        const r = deepInsertInto(D, Sinv, W, rot, axes, limit);
+        const r = deepInsertInto(D, Sinv, W, rot, useAxes, limit, null, seeding ? 5 : 3);
         if (r) {
             limit = r.solution.length-1;
-            best = {X: Array.from(path.subarray(0, depth), mi => FIN_MOVES[mi]), W, cut, ins: r.insert, solution: r.solution, bad: bad.length ? bad : axes};
+            best = {X: Array.from(path.subarray(0, depth), mi => FIN_MOVES[mi]), W, cut, ins: r.insert, solution: r.solution, bad: bad.length ? bad : axes, solved: axes.length==0};
         } else {
             DEEP_TRIED.set(key, limit);
         }
@@ -4041,6 +4052,43 @@ function deepSearch(scramble, dr, cur, deadline) {
         }
         if (enter) cut = -1;
     };
+    // すでに見つかっている finish と LS も、そのままスケルトンとして試す(HTR のあとが half turn だけのもの)
+    seeding = true;
+    for (const seq of seeds) {
+        let c = c2.C, a = c2.E1, b = c2.E2, ok = seq.length<path.length;
+        cut = H.has(c, a, b) ? 0 : -1;
+        seq.forEach((m, i) => {
+            const mi = FIN_MOVES.indexOf(fx(m));
+            if (mi<0 || cut>=0 && !HALF[mi]) { ok = false; return; }
+            path[i] = mi;
+            c = FIN_CT[mi][c]; a = FIN_E1T[mi][a]; b = FIN_E2T[mi][b];
+            if (cut<0 && H.has(c, a, b)) cut = i+1;
+        });
+        if (ok && cut>=0 && cdH[c]==0) leaf(c, seq.length);
+    }
+    seeding = false;
+    cut = -1;
+    // 揃うスケルトンだけを、完成までの距離表で枝刈りしながら短い順に並べる。Double Slice を入れると短くなることがある
+    let left2 = 0, tried = 0;
+    const g = (c, a, b, depth, prev) => {
+        if (left2<=0 || tried>=DEEP_SOLVED) return;
+        left2--;
+        const enter = cut<0 && cbd[c*24+b]==0 && abd[a*24+b]==0 && H.has(c, a, b);
+        if (enter) cut = depth;
+        if (depth==L) {
+            if (cut>=0 && c==0 && a==0 && b==0) { tried++; leaf(c, depth); }
+        } else if (depth+(cut<0 ? Math.max(cbd[c*24+b], abd[a*24+b], finishDistLB(c, a, b)) : H.dist(c, a, b))<=L) {
+            const base = prev*NM;
+            for (let mi=0; mi<NM; mi++) {
+                if (!FIN_ALLOW[base+mi] || cut>=0 && !HALF[mi] || depth==0 && BAN[mi]) continue;
+                path[depth] = mi;
+                g(FIN_CT[mi][c], FIN_E1T[mi][a], FIN_E2T[mi][b], depth+1, mi);
+            }
+        }
+        if (enter) cut = -1;
+    };
+    left2 = Math.min(DEEP_NODES, 20000);
+    for (L=finishDistLB(c2.C, c2.E1, c2.E2); pre+L<=limit+4 && left2>0 && tried<DEEP_SOLVED && Date.now()<deadline; L++) g(c2.C, c2.E1, c2.E2, 0, NM);
     for (L=D.cd[c2.C]; pre+L<=limit+3 && nodes<=DEEP_NODES && Date.now()<deadline; L++) f(c2.C, c2.E1, c2.E2, 0, NM);
     if (!best) return null;
     // 元の向きに戻す(スライスは面に合わせて名前と向きが変わる)
@@ -4052,7 +4100,9 @@ function deepSearch(scramble, dr, cur, deadline) {
     const htrMoves = X.slice(0, best.cut), dsMoves = X.slice(best.cut);
     return {
         htrMoves, dsMoves, skeleton, insert, solution, vr: vrInfo(scramble, skeleton, insert),
-        slices: best.bad.map(x => deepUnfixSlice(axis, x)[0]).sort(),
+        slices: best.bad.map(x => deepUnfixSlice(axis, x)[0]).sort(),     // スケルトンに残っているスライス
+        solved: best.solved,                                              // スライスを入れなくても揃うスケルトン
+        insAxes: [...new Set(insert.map(x => x.move[0]))].sort(),         // 入れたスライスの軸
         htrTotal: simplifyMoves([...N, ...htrMoves, ...Irev]).length,
         skTotal: skeleton.length,
     };
@@ -4113,7 +4163,14 @@ function eoEquivalence(eos) {
 }
 
 let DEEP_NODES = 60000;
+const DEEP_SOLVED = 100;      // 1つの DR で調べる、揃ったスケルトンの数
 let finishLog = null;      // 見つかった finish(広域探索とインサート探索で使う)
+// finish のうち、そのままスケルトンとして使えるもの
+const deepSeeds = finish => {
+    const st = finish.stages || {}, out = [finish.normal];
+    if (st.lsx && st.htr && st.lsx.lsMoves) out.push([...st.htr.moves, ...st.lsx.lsMoves]);
+    return out;
+};
 // 見つかった DR を、短い順に浅く → 残りの時間で上位を深く調べる。短くなったものは finish を差し替えて送り直す
 function deepRun(scramble, finishes, budget, moveFilter, known) {
     const t0 = Date.now(), deadline = t0+budget;
@@ -4131,7 +4188,7 @@ function deepRun(scramble, finishes, budget, moveFilter, known) {
             if (nodes==5000 && seen.has(it)) continue;
             DEEP_NODES = nodes;
             let r = null;
-            try { r = deepSearch(scramble, it.f.dr, it.t, deadline); } catch (err) { r = null; }
+            try { r = deepSearch(scramble, it.f.dr, it.t, deadline, deepSeeds(it.f)); } catch (err) { r = null; }
             if (!seen.has(it)) { seen.add(it); checked++; }
             if (!r) continue;
             const old = it.f.stages.deep;
