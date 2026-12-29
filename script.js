@@ -589,8 +589,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261227b");
-    workerX = new Worker("worker.js?v=20261227b");
+    worker = new Worker("worker.js?v=20261229a");
+    workerX = new Worker("worker.js?v=20261229a");
     workerBusy = false;
 }
 
@@ -1246,7 +1246,7 @@ function search() {
             lines.push(`Solution: ${b.solution.join(" ")} (${k.total})`);
             return lines.join("\n");
         }
-        // インサート探索: HTR → LS / Double Slice(2つのスライスだけ残す)→ 解全体へのスライスインサート
+        // インサート探索: HTR → LS(1つのスライスだけ残す)または Skeleton → 解全体へのスライスインサート
         function deepCounts(st, dr) {
             const d = st.deep;
             const pre = dr.moves+dr.rzp.moves+dr.rzp.eo.moves;
@@ -1257,7 +1257,7 @@ function search() {
                 htr: countText(d.htrMoves.length, htrTotal-pre-d.htrMoves.length, htrTotal),
                 ds: countText(d.dsMoves.length, sk-htrTotal-d.dsMoves.length, sk),
                 fin: countText(d.solution.length-sk, 0, d.solution.length),
-                kind: d.solved ? "Skeleton" : d.slices.length>1 ? "Double Slice" : "LS",
+                kind: !d.solved && d.slices.length==1 ? "LS" : "Skeleton",
                 before: st.breaking ? st.breaking.solution.length : st.lsx && st.lsx.solution ? st.lsx.solution.length : null,
             };
         }
@@ -1265,14 +1265,14 @@ function search() {
             const st = finish.stages, d = st.deep, k = deepCounts(st, dr);
             let h = "";
             if (d.htrMoves.length>0) h += nodeHtml({moves: d.htrMoves.join(" "), kind: "HTR", count: k.htr});
-            const left = d.slices.join(" + ");
+            const left = d.slices.join(" + "), name = insertName(d.insert), axes = insertAxes(d.insert).join(" + ");
             const metas = [[d.solved ? "スライスを入れなくても揃う手順" : d.slices.length>1 ? `残り: <b>${left}</b> の2つのスライスだけ` : `残り: <b>${left}</b> スライスだけ`]];
             if (d.htrMoves.length==0) metas[0].push("DR の時点で HTR");
             h += nodeHtml({moves: d.dsMoves.join(" "), kind: k.kind, count: k.ds, metas});
             h += nodeHtml({moves: d.insert.length ? uniqueInserts(d).map(i => `<span class="ins-mark">${i.mark}</span>=${i.move}`).join(" ") : "",
                 kind: "finish", count: k.fin,
-                tags: [`<span class="tag is-light" title="スケルトンにスライスを入れて揃える">slice insertion</span>`,
-                    ...(d.insAxes && d.insAxes.length>1 ? [`<span class="tag is-info is-light" title="2つの軸のスライスを組み合わせ、打ち消しで短くする">Double Slice (${d.insAxes.join(" + ")})</span>`] : []),
+                tags: [name=="Double Slice" ? `<span class="tag is-info is-light" title="2つの軸のスライスを入れる">Double Slice (${axes})</span>`
+                        : name ? `<span class="tag is-light" title="1つの軸のスライスを入れる">slice insertion (${axes})</span>` : `<span class="tag is-light">インサートなし</span>`,
                     ...(k.before!==null && k.before>k.total ? [`<span class="tag is-success is-light" title="インサート探索なしの解との差">${k.before} → ${k.total}手</span>`] : [])],
                 extra: `<div class="skeleton"><span class="sk-label">Skeleton (${k.sk})</span>${skeletonText(d, true)}</div>${vrHtml(d)}
                         <div class="skeleton"><span class="sk-label">Solution (${k.total})</span>${d.solution.join(" ")}</div>`});
@@ -1287,7 +1287,7 @@ function search() {
         }
         function finishHow(finish) {
             const st = finish.stages;
-            return !st ? "" : st.deep ? (st.deep.slices.length>1 || (st.deep.insAxes || []).length>1 ? "Double Slice" : "insertion") : st.breaking ? "HTR breaking" : "";
+            return !st ? "" : st.deep ? insertName(st.deep.insert).replace("slice ", "") : st.breaking ? "HTR breaking" : "";
         }
         function deepStagesText(finish, dr) {
             const st = finish.stages, d = st.deep, k = deepCounts(st, dr);
@@ -1295,7 +1295,8 @@ function search() {
             if (d.htrMoves.length>0) lines.push(`${d.htrMoves.join(" ")} // HTR (${k.htr})`);
             lines.push(`${d.dsMoves.join(" ")}${d.dsMoves.length ? " " : ""}// ${k.kind}${d.slices.length ? ` [${d.slices.join(" + ")}]` : ""} (${k.ds})`);
             lines.push(`Skeleton: ${skeletonText(d, false)} (${k.sk})`);
-            lines.push(`${insertText(d)} // finish (${k.fin})`);
+            const name = insertName(d.insert);
+            lines.push(`${insertText(d)} // finish${name ? ` [${name}: ${insertAxes(d.insert).join(" + ")}]` : ""} (${k.fin})`);
             lines.push(`Solution: ${d.solution.join(" ")} (${k.total})`);
             return lines.join("\n");
         }
@@ -1914,6 +1915,7 @@ function search() {
             tabSearchEnd();
             resultsEnd();
             addHistory(elInput.value);
+            Opt.idle(true);
             workerBusy = false;
             elStart.style.display = "block";
             elStop.style.display = "none";
@@ -1935,6 +1937,7 @@ function search() {
     workerX.onmessage = onWorkerMessage;
 
     PLAYER_SCRAMBLE = scramble.slice();
+    Opt.scramble(scramble);
     const message = {
         scramble: scramble,
         EOMaxDepth: eoMaxDepth,
@@ -2132,6 +2135,7 @@ elStop.addEventListener("click", () => {
     startWorker();
     tabSearchEnd();
     resultsEnd();
+    Opt.idle(false);
 
     elStart.style.display = "block";
     elStop.style.display = "none";
@@ -2176,6 +2180,13 @@ let eoSearchTimer = null;
 const eoOptionSet = new Set();
 
 // スライス X のエッジの残り方の説明(ワーカーの sliceState)
+// 入れたスライスの軸(E, E', E2 はどれも E の1軸)
+const insertAxes = insert => ["E", "M", "S"].filter(X => insert.some(i => i.move[0]==X));
+// インサートの呼び名。2つの軸のスライスを入れるものだけが Double Slice
+const insertName = insert => {
+    const a = insertAxes(insert);
+    return a.length==0 ? "" : a.length>1 ? "Double Slice" : "slice insertion";
+};
 function sliceStateText(X, st) {
     if (!st) return "中層の位置がずれる";
     if (st.type=="t") return "そろっている";
@@ -2601,7 +2612,7 @@ function xdrSeoParts(r) {
             meta: [`${r.cdrC} colors on ${r.cdrP}`, r.cdrC==r.cdrP ? "centers OK" : "centers off", ...(r.cdrCase ? [r.cdrCase] : [])], tags};
     }
     const label = r.fromEO ? "EO" : (r.mis ? "msEO" : "sEO");
-    const moves = inv ? xdrMoves(r.seo, true) : [xdrMoves(r.pre, true), xdrMoves(r.seo, false)].filter(x => x).join(" ");
+    const moves = [xdrMoves(r.pre, !inv), xdrMoves(r.seo, inv)].filter(x => x).join(" ");
     const n = r.pre.length+r.seo.length;
     const meta = [`EO axis ${r.e}`, `${XDR_SLICE_NAME[r.c]} (${r.c} colors)`];
     const tags = [];
@@ -2835,10 +2846,11 @@ function xdrAdd(data, H) {
 }
 
 // ===== EDH / non-EDH タブ =====
-const TABS = ["edh", "xdr"];
+const TABS = ["edh", "xdr", "opt"];
 const tabState = {
     edh: {best: null, running: false, off: false},
     xdr: {best: null, running: false, off: true},
+    opt: {best: null, running: false, off: false, text: null},
 };
 let currentTab = "edh";
 try { const t = localStorage.getItem("dr_finder_tab"); if (TABS.includes(t)) currentTab = t; } catch (e) {}
@@ -2848,6 +2860,7 @@ function renderTabBest(t) {
     let text, muted = true;
     if (st.off) text = "off";
     else if (st.best!==null) { text = ""+st.best; muted = false; }
+    else if (st.text) text = st.text;
     else if (st.running) text = "…";
     else text = "—";
     el.textContent = text;
@@ -2864,7 +2877,7 @@ function tabSearchStart(xdrUse) {
     TABS.forEach(renderTabBest);
 }
 function tabSearchEnd() {
-    for (const t of TABS) tabState[t].running = false;
+    for (const t of ["edh", "xdr"]) tabState[t].running = false;
     TABS.forEach(renderTabBest);
 }
 function setTab(t) {
@@ -3923,7 +3936,7 @@ const Player = (() => {
         elSide.classList.toggle("is-inv", !!r.inv);
         elComment.innerHTML = r.comment || "";
         elComment.hidden = !r.comment;
-        elCount.textContent = `${pos} / ${r.moves.length} 手`+(r.label=="LS" || r.label=="Double Slice" || r.label=="Skeleton" ? " · スケルトン(スライスはインサート前。そろった形は Solution で)" : "");
+        elCount.textContent = `${pos} / ${r.moves.length} 手`+(r.label=="LS" || r.label=="Skeleton" ? " · スケルトン(スライスはインサート前。そろった形は Solution で)" : "");
         elMoves.innerHTML = r.moves.length
             ? r.moves.map((m, j) => `<span class="${j<pos ? "done" : j==pos && playing ? "now" : ""}">${m.tok}</span>`).join(" ")
             : `<span class="done">(手なし)</span>`;
@@ -4205,7 +4218,7 @@ const Tools = (() => {
     const waiting = new Map();
     const ask = data => new Promise(resolve => {
         if (!helper) {
-            helper = new Worker("worker.js?v=20261227b");
+            helper = new Worker("worker.js?v=20261229a");
             helper.onmessage = e => {
                 const d = e.data;
                 if (d.type!="tool") return;
@@ -4367,7 +4380,7 @@ const Tools = (() => {
                 seen.clear();
             }
             return `<li${i>=10 ? " hidden" : ""}><span class="tool-mv">${txt.join(" ")}</span><span class="tool-n">${x.solution.length}手</span>
-                <div class="tool-det"><p>${u(x.insert)}</p>${vr}<p class="tool-sol">${x.solution.join(" ")}</p></div></li>`;
+                <div class="tool-det"><p>${u(x.insert)} <span class="tag ${insertAxes(x.insert).length>1 ? "is-info " : ""}is-light">${insertName(x.insert)} (${insertAxes(x.insert).join(" + ")})</span></p>${vr}<p class="tool-sol">${x.solution.join(" ")}</p></div></li>`;
         }).join("")+`</ul>`;
         if (r.items.length>10) h += `<button type="button" class="button is-small is-light tool-more">残り ${r.items.length-10} 件を表示</button>`;
         iOut.innerHTML = h;
@@ -4459,7 +4472,323 @@ const Tools = (() => {
         li.classList.add("jump-hit");
         setTimeout(() => li.classList.remove("jump-hit"), 1600);
     });
-    return {open, openVariants, axisOf, _canon: canon, _parse: parse, _helper: () => helper};
+    return {open, openVariants, axisOf, ask, _canon: canon, _parse: parse, _helper: () => helper};
+})();
+
+// ===== 最短手数(optimal)=====
+//  探索は optimal.js(WebAssembly)を複数のワーカーで動かす。短い手数から順に「解なし」を確かめ、最初に見つかった手数が最短。
+const Opt = (() => {
+    const el = id => document.getElementById(id);
+    const elNum = el("opt_num"), elDiff = el("opt_diff"), elBar = el("opt_bar"), elStatus = el("opt_status"), elRun = el("opt_run"),
+        elAll = el("opt_all"), elCopy = el("opt_copy"), elAuto = el("opt_auto"), elCores = el("opt_cores"), elList = el("opt_list"), elMore = el("opt_more"), elNote = el("opt_note");
+    const store = (k, v) => { try { if (v===undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) {} return null; };
+    elAuto.checked = store("dr_finder_opt_auto")!="0";
+    if ([...elCores.options].some(o => o.value==store("dr_finder_opt_cores"))) elCores.value = store("dr_finder_opt_cores");
+    const FACES = "URFDLB", KS = ["", "2", "'"];
+    const toIdx = m => FACES.indexOf(m[0])*3+(m[1]=="2" ? 1 : m[1]=="'" ? 2 : 0);
+    const toMove = i => FACES[i/3|0]+KS[i%3];
+    const cores = () => {
+        if (+elCores.value) return +elCores.value;
+        const hc = navigator.hardwareConcurrency || 2;
+        const touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
+        return Math.max(1, Math.min(hc>2 ? hc-1 : hc, touch ? 3 : 6));
+    };
+
+    // ---- ワーカー(距離表は1つ目が作り、ほかへ配る)
+    let pool = [], poolN = 0, prep = 0, failed = null;
+    const kill = () => { for (const w of pool) w.w.terminate(); pool = []; poolN = 0; prep = 0; };
+    const make = table => {
+        const x = {w: new Worker("optimal.js?v=20261229a"), ready: false, busy: false};
+        x.w.onmessage = e => onMsg(x, e.data);
+        x.w.onerror = () => fail("この端末では最短手数の探索を動かせませんでした。");
+        x.w.postMessage({cmd: "boot", table}, table ? [table] : []);
+        pool.push(x);
+        return x;
+    };
+    const ensure = () => {
+        const n = cores();
+        if (pool.length && poolN==n) return;
+        kill();
+        poolN = n;
+        make(null);
+    };
+    const fail = t => { kill(); failed = t; if (st) st.running = false; render(); };
+    const onMsg = (x, d) => {
+        if (!pool.includes(x)) return;
+        if (d.type=="prep") { if (x==pool[0]) { prep = d.p; render(); } return; }
+        if (d.type=="error") { fail(/simd|CompileError|WebAssembly/i.test(d.error) ? "このブラウザは最短手数の探索(WebAssembly SIMD)に対応していません。" : "最短手数の探索でエラーが起きました。"); return; }
+        if (d.type=="ready") {
+            x.ready = true;
+            if (x==pool[0]) prep = 1;
+            if (pool.length<poolN) x.w.postMessage({cmd: "export"});
+            pump();
+            render();
+            return;
+        }
+        if (d.type=="table") { if (pool.length<poolN) make(d.table); return; }
+        if (d.type=="done") {
+            x.busy = false;
+            onDone(d);
+            pump();
+            render();
+        }
+    };
+
+    // ---- 1つのスクランブルの状態。同じスクランブルに戻ったら続きから
+    const cache = new Map();
+    let st = null, job = 0, wantAll = false, hold = false;
+    const fresh = key => ({key, moves: key.split(" ").filter(x => x).map(toIdx), depth: 0, lb: null, tasks: null, next: 0, done: 0, back: [], out: 0,
+        ms: 0, nodes: 0, prevNodes: 0, rate: 0, best: null, sols: new Set(), all: false, running: false, wantAll: false, views: new Map(), shown: 5});
+    const splitOf = d => d<=13 ? 0 : d<=16 ? 2 : 3;
+    // 残りの時間(秒)。1手深くなると調べる量は約13.7倍
+    const speed = () => Math.max(1, st.rate)*Math.max(1, pool.filter(x => x.ready).length);
+    const leftSec = () => !st.rate ? 0 : st.tasks && st.done>0 ? st.nodes/st.done*(st.tasks-st.done)/speed() : st.prevNodes ? st.prevNodes*13.7/speed() : 0;
+    const finishedLen = () => st.tasks!==null && st.done>=st.tasks;
+    const pump = () => {
+        if (!st || !st.running || hold) return;
+        for (const x of pool) {
+            if (!x.ready || x.busy) continue;
+            const s = splitOf(st.depth);
+            let lo, hi;
+            if (st.tasks===null) {
+                if (st.out>0) return;           // 件数がわかるまで待つ
+                [lo, hi] = s ? [0, 0] : [0, 1];
+            } else if (st.back.length) {
+                [lo, hi] = st.back.pop();
+            } else {
+                if (st.next>=st.tasks) return;
+                // 1回が 0.3〜0.5 秒くらいになる量ずつ渡す(すぐ止められるように)
+                const per = st.done>0 ? st.nodes/st.done : (st.prevNodes*13.7 || 1)/st.tasks;
+                const k = Math.max(1, Math.min(200, Math.round(.4*Math.max(5e6, st.rate)/Math.max(1, per))));
+                lo = st.next; hi = Math.min(st.tasks, lo+k);
+                st.next = hi;
+            }
+            x.busy = true;
+            st.out++;
+            x.w.postMessage({cmd: "run", job, moves: st.moves, depth: st.depth, split: s, lo, hi});
+        }
+    };
+    const canon = q => {
+        const a = q.slice();
+        for (let i=0; i+1<a.length; i++) if ((a[i]/3|0)==(a[i+1]/3|0)+3) [a[i], a[i+1]] = [a[i+1], a[i]];
+        return a.map(toMove).join(" ");
+    };
+    const onDone = d => {
+        if (d.job!=job || !st) return;
+        st.out--;
+        if (st.lb===null) {
+            st.lb = d.lb;
+            if (d.depth<d.lb) { st.depth = d.lb; st.tasks = null; return; }
+        }
+        const s = splitOf(d.depth);
+        if (st.tasks===null) {
+            st.tasks = s ? d.tasks : 1;
+            if (s) { st.next = 0; if (d.tasks==0) st.tasks = 0; }
+            else st.next = 1;
+        }
+        const n = s ? d.hi-d.lo : 1;
+        st.done += n;
+        st.nodes += d.nodes;
+        if (d.ms>50) { const r = d.nodes/d.ms*1000; st.rate = st.rate ? st.rate*.8+r*.2 : r; }
+        if (d.sols.length) {
+            if (st.best===null) st.best = d.depth;
+            let add = false;
+            for (const q of d.sols) { const c = canon(q); if (!st.sols.has(c)) { st.sols.add(c); add = true; } }
+            if (add) interpret(st);
+        }
+        if (finishedLen() && st.out==0) {
+            if (st.best!==null) { st.all = true; st.running = false; return; }
+            st.prevNodes = st.nodes;
+            st.depth++; st.tasks = null; st.next = 0; st.done = 0; st.nodes = 0;
+            return;
+        }
+        // 最初の解が出たら止める。残りがすぐ終わるときは、同じ手数の解も全部出す
+        if (st.best!==null && !st.wantAll && leftSec()>20) st.running = false;
+    };
+
+    // ---- 解を EDH / non-EDH の段に読み替える
+    const interpret = async s => {
+        const list = [...s.sols].filter(x => x && !s.views.has(x)).slice(0, 60);
+        if (!list.length) { render(); return; }
+        for (const x of list) s.views.set(x, null);
+        const r = await Tools.ask({tool: "interpret", scramble: s.key.split(" "), list: list.map(x => x.split(" ")), eoMax: +elEOMaxDepth.value});
+        list.forEach((x, i) => s.views.set(x, Array.isArray(r) ? r[i] : {edh: [], xdr: []}));
+        if (s==st) { renderList(); }
+    };
+    const H = {nodeHtml, ecSwap: x => xdrCFirst(x), countText: (n, diff, total) => `${n}/${total}`};
+    const side = x => [x.inverse.length ? `(${x.inverse.join(" ")})` : "", x.normal.join(" ")].filter(y => y).join(" ");
+    const infoItems = i => [i.axis, `${i.htrSubset[2]}QT`, `HTR-${xdrCFirst(i.HTRm)}`, i.hyperParity, i.htrSubset];
+    const solRow = sol => `<div class="skeleton"><span class="sk-label">Solution (${sol.split(" ").length})</span>${sol}</div>`;
+    const stepHtml = (x, sol) => {
+        const metas = [], tags = [];
+        if (x.kind=="EO") metas.push([x.axis, `DR-${xdrCFirst(x.drm)} (${x.drAxis})`]);
+        if (x.kind=="RZP") metas.push([x.drAxis, `<b>DR-${xdrCFirst(x.drm)}</b>`]);
+        if (x.info) metas.push(infoItems(x.info));
+        if (x.trigger) tags.push(`<span class="tag is-light" title="DR trigger">trigger: ${x.trigger}</span>`);
+        if (x.breaks) tags.push(`<span class="tag is-light" title="HTR のあとに四分の一回転が残っています">HTR breaking あり</span>`);
+        if (x.normal.length && x.inverse.length) tags.push(`<span class="tag is-light">NISS</span>`);
+        return nodeHtml({moves: side(x), kind: x.kind, count: `${x.count}/${x.total}`, metas, tags, extra: x.kind=="finish" ? solRow(sol) : ""});
+    };
+    const stepText = x => `${side(x)}${x.count ? " " : ""}// ${x.kind}${x.kind=="EO" ? ` (${x.axis})` : x.kind=="RZP" ? ` (${x.drAxis}, DR-${xdrCFirst(x.drm)})` : x.info ? ` (${infoItems(x.info).join(", ")})` : ""} (${x.count}/${x.total})`;
+    const edhView = (v, sol) => ({
+        head: `<span class="route-badge rb-edh">EDH</span>EO <b>${v.eo}</b> → DR <b>${v.dr}</b> → HTR <b>${v.htr}</b>`,
+        html: v.steps.map(x => stepHtml(x, sol)).join(""),
+        text: v.steps.map(stepText).join("\n"),
+    });
+    const xdrView = (v, sol) => {
+        const r = v.route, k = XDR_KINDS[r.kind], p = xdrHeadParts(r, v.info, H);
+        let html = p.seoHtml+p.rzpHtml+p.xsHtml, lines = [...p.lines];
+        if (!p.xsIsDR) {
+            const sw = r.fixSide!=(r.xsSide || r.side), mv = xdrMoves(r.fix, r.fixSide=="inverse");
+            html += nodeHtml({moves: mv, kind: "DR", count: `${r.fix.length}/${r.total}`,
+                tags: [...(sw ? [`<span class="tag is-link is-light">NISS → ${r.fixSide}</span>`] : []), `<span class="tag is-light slice-tag">${r.xs} slice${r.xs==1 ? "" : "s"}</span>`], metas: [infoItems(v.info)]});
+            lines.push(`${mv} // DR (${infoItems(v.info).join(", ")}, ${r.xs} slice${r.xs==1 ? "" : "s"}) (${r.fix.length}/${r.total})`);
+        }
+        return {
+            head: `<span class="route-badge rb-xdr">non-EDH</span><span class="xchip k-${r.kind} is-on" title="${k.title}">${k.label}</span>${p.seoLabel} <b>${v.eo}</b> → DR <b>${v.dr}</b> → HTR <b>${v.htr}</b>`,
+            html: html+v.steps.map(x => stepHtml(x, sol)).join(""),
+            text: [...lines, ...v.steps.map(stepText)].join("\n"),
+        };
+    };
+    const viewsOf = (v, sol) => [...v.edh.map(x => edhView(x, sol)), ...v.xdr.map(x => xdrView(x, sol))];
+    const easy = v => v ? Math.min(...v.edh.map(x => x.score), 99) : 100;     // 段の手数が短いものを上に
+    const order = () => [...st.sols].filter(x => x).sort((a, b) => easy(st.views.get(a))-easy(st.views.get(b)));
+    const copy = async (b, text) => {
+        const t = b.textContent;
+        try { await navigator.clipboard.writeText(text); b.textContent = "コピーしました"; } catch (e) { b.textContent = "コピー失敗"; }
+        setTimeout(() => { b.textContent = t; }, 1500);
+    };
+    let listKey = "";
+    const renderList = () => {
+        const list = st ? order() : [];
+        const show = list.slice(0, st ? st.shown : 0);
+        elMore.style.display = list.length>show.length ? "" : "none";
+        elMore.textContent = `もっと見る(残り ${list.length-show.length}個)`;
+        elCopy.style.display = list.length ? "" : "none";
+        elNote.style.display = list.length ? "" : "none";
+        const key = (st ? st.key : "")+"|"+show.map(x => x+(st.views.get(x) ? 1 : 0)).join("|");
+        if (key==listKey) return;
+        listKey = key;
+        // 開いている内訳はそのままにする
+        const opened = new Set([...elList.querySelectorAll("details[open]")].map(d => d.dataset.k)), had = new Set([...elList.querySelectorAll(".opt-sol")].map(d => d.dataset.sol));
+        elList.innerHTML = show.map((sol, n) => {
+            const v = st.views.get(sol);
+            const vs = v ? viewsOf(v, sol) : [];
+            const first = v ? [0, v.edh.length] : [];        // EDH と non-EDH の1つ目
+            return `<section class="opt-sol" data-sol="${sol}"><div class="opt-sol-head"><span class="opt-sol-mv">${sol}</span><span class="tag is-light">${sol.split(" ").length}手</span></div>`
+                +(v ? "" : `<p class="sub">段に分けています…</p>`)
+                +vs.map((x, i) => {
+                    const k = sol+"#"+i, on = had.has(sol) && opened.size ? opened.has(k) : n==0 && first.includes(i);
+                    return `<details data-k="${k}"${on ? " open" : ""}><summary>${x.head}</summary><div class="steps">${x.html}</div><div class="opt-copy-row"><button type="button" class="button is-small is-light" data-copy="${i}">コピー</button></div></details>`;
+                }).join("")+`</section>`;
+        }).join("");
+    };
+    elList.addEventListener("click", e => {
+        const b = e.target.closest("button[data-copy]");
+        if (!b) return;
+        const sol = b.closest(".opt-sol").dataset.sol;
+        copy(b, viewsOf(st.views.get(sol), sol)[+b.dataset.copy].text+`\nSolution: ${sol} (${sol.split(" ").length}, optimal)`);
+    });
+    elMore.addEventListener("click", () => { st.shown += 10; renderList(); });
+    elCopy.addEventListener("click", () => copy(elCopy, `Scramble: ${st.key}\nOptimal: ${st.best}\n`+order().join("\n")));
+
+    const secText = s => s<90 ? `約${Math.max(1, Math.round(s))}秒` : `約${Math.round(s/60)}分`;
+    const render = () => {
+        const s = st;
+        let num = "—", bar = null, text = "", run = "最短手数を調べる";
+        elRun.disabled = !s;
+        const pct = s && s.tasks ? Math.floor(100*s.done/s.tasks) : 0;
+        if (failed) text = failed;
+        else if (!s) text = "スクランブルの最短手数(HTM)を、それより短い解がないことまで調べて求めます。";
+        else if (s.best!==null) {
+            num = `${s.best}<small>手</small>`;
+            const n = [...s.sols].filter(x => x).length;
+            text = s.best==0 ? "はじめから揃っています。" : `${s.best-1}手以下の解はありません。`+(s.all ? `${s.best}手の解は全部で ${n}個です。` : `${s.best}手の解を ${n}個見つけました(${pct}% 調査済み)。`);
+            if (s.running) { bar = pct; text += ` 残り${secText(leftSec())}。`; }
+        } else if (s.running || s.depth>0) {
+            if (s.lb===null && prep<1) { text = `準備中です(初回だけ、20〜40秒ほどかかることがあります)。${Math.round(prep*100)}%`; bar = prep*100; }
+            else {
+                num = `${s.depth}<small>手以上</small>`;
+                text = `${s.depth-1}手以下の解はありません。`+(s.tasks ? `${s.depth}手を調査中 ${pct}%` : `${s.depth}手を調査中`);
+                const l = leftSec();
+                if (s.running && l>3) text += `・この手数を調べ終わるまで最大${secText(l)}`;
+                if (!s.running) text += "(停止中)";
+                bar = pct;
+            }
+            if (!s.running) run = "続きから調べる";
+        }
+        if (s && s.running) run = hold ? "ほかの探索が終わるのを待っています" : "停止";
+        elNum.innerHTML = num;
+        elStatus.textContent = text;
+        elBar.style.display = bar===null ? "none" : "";
+        if (bar!==null) elBar.firstElementChild.style.width = bar+"%";
+        elRun.textContent = run;
+        elRun.style.display = s && s.best!==null && !s.running ? "none" : "";
+        elAll.style.display = s && s.best!==null && !s.all && !s.running ? "" : "none";
+        if (elAll.style.display=="") elAll.textContent = `${s.best}手の解をすべて探す(${secText(leftSec())})`;
+        const d = [];
+        if (s && s.best!==null) for (const [k, name] of [["edh", "EDH"], ["xdr", "non-EDH"]]) {
+            const b = tabState[k].best;
+            if (b!==null && !tabState[k].off) d.push(`<span>${name} の最短 <b>${b}手</b>(${b==s.best ? "最短と同じ" : "+"+(b-s.best)})</span>`);
+        }
+        elDiff.innerHTML = d.join("");
+        const t = tabState.opt;
+        t.best = s ? s.best : null;
+        t.running = !!(s && s.running);
+        t.text = s && s.best===null && s.depth>=10 ? `≥${s.depth}` : null;
+        renderTabBest("opt");
+        renderList();
+    };
+    const go = all => {
+        if (!st || st.all) return;
+        failed = null;
+        st.running = true;
+        if (all) st.wantAll = true;
+        ensure();
+        pump();
+        render();
+    };
+    // 止める: 計算中の分は捨てずに待つ
+    const pause = () => { if (st) st.running = false; render(); };
+    elRun.addEventListener("click", () => { if (st && st.running) pause(); else go(false); });
+    elAll.addEventListener("click", () => go(true));
+    elAuto.addEventListener("change", () => store("dr_finder_opt_auto", elAuto.checked ? "1" : "0"));
+    elCores.addEventListener("change", () => {
+        store("dr_finder_opt_cores", elCores.value);
+        const on = st && st.running;
+        if (st) requeue();
+        kill();
+        if (on) go(st.wantAll);
+    });
+    // 計算中の分をやり直しにする(ワーカーを止める・別のスクランブルへ移るとき)
+    const requeue = () => {
+        job++;
+        if (st.out>0) { st.out = 0; st.tasks = null; st.next = 0; st.done = 0; st.nodes = 0; }
+    };
+    return {
+        // EDH / non-EDH の探索の始まり: スクランブルが変わったら入れ替え、同じなら続きを残す
+        scramble(moves) {
+            const key = moves.join(" ");
+            hold = true;
+            if (!st || st.key!=key) {
+                if (st) { requeue(); st.running = false; }
+                st = cache.get(key) || fresh(key);
+                cache.delete(key);
+                cache.set(key, st);
+                if (cache.size>20) cache.delete(cache.keys().next().value);
+            }
+            render();
+        },
+        // 探索が終わった(finished)か、止められた
+        idle(finished) {
+            hold = false;
+            if (!st) return;
+            if (st.running) go(st.wantAll);
+            else if (finished && elAuto.checked && st.best===null) go(false);
+            else render();
+        },
+        _state: () => st, _pool: () => pool,
+    };
 })();
 
 // 共有リンクで開いたときは、そのスクランブルをすぐ探す

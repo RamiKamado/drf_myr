@@ -3697,7 +3697,7 @@ function htrBreaking(scramble, dr, finishNormal, cur) {
 
 // ===== インサート探索(Double Slice)=====
 //  DR から HTR を作り、そのあと half turn だけでコーナーをそろえて、残りが「1つのスライス(LS)」か
-//  「2つのスライス(Double Slice)」のエッジだけになったスケルトンに、解全体のどこかへスライスを最大4つ入れて解く。
+//  「2つのスライス」のエッジだけになったスケルトンに、解全体のどこかへスライスを最大4つ入れて解く。
 //  インサートは EO / RZP / DR の手の途中にも入るので、DR の手だけの最短解より短くなることがある。
 let DEEP = null;
 function deepInit() {
@@ -3806,7 +3806,7 @@ let dNextL = new Int32Array(1<<16), dKeyL = new Int32Array(1<<16), dPAL = new In
 
 // スケルトン W(面の回転の列)に、軸 axes のスライスを最大4つ入れて、limit 手以内で解く最短を探す
 //  g1 g2 = Q g4^-1 g3^-1 の両側を突き合わせる(gk = k 番目のインサートを解全体の先頭に直したもの)
-//  axes が3つのときも、1つの解で使うのは2軸まで(Double Slice)。
+//  axes が3つのときも、1つの解で使うのは2軸まで(2軸を使うものが Double Slice。E, E', E2 は同じ1軸)。
 //  room4: 1つ1つの手数の増減の足し算からの、ずれの見込み。大きいほど取りこぼしが減り、時間がかかる
 function deepInsertInto(D, Sinv, W, rot, axes, limit, all = null, room4 = 3) {
     if (!D_REP) dRepInit();
@@ -3961,7 +3961,7 @@ function insertFinder(scramble, normal, inverse) {
     return {skeleton: W, left, bad, centerOff, done, items, total: bySol.size};
 }
 
-// 1つの DR について、cur 手より短い解をインサートで探す。必ず HTR を作ってから LS / Double Slice に進む
+// 1つの DR について、cur 手より短い解をインサートで探す。必ず HTR を作ってから、スライスだけが残る形に進む
 // 調べ終えたスケルトン(軸ごと)→ 何手以内を探して見つからなかったか。違う DR から同じスケルトンになることが多い
 let DEEP_TRIED = new Map();
 function deepSearch(scramble, dr, cur, deadline, seeds = []) {
@@ -6333,6 +6333,228 @@ function postXDR(scramble, results, opt, seos = [], partials = []) {
 // RZP の段だけの最大手数(99 = 制限なし)
 const rzpStepOf = data => data.RZPStepMax===undefined ? 99 : +data.RZPStepMax;
 
+// ===== 解の読み替え: できあがった解(最短解など)を EDH / non-EDH の段に分ける =====
+//  解の前から i 手を normal 側、後ろから j 手を inverse 側(NISS)で先に決めたと見ると、残りは真ん中の手だけになる。
+//  盤面はその残りだけで決まるので、残りに使われる手の種類から、EO・DR・HTR がどこでできているかが分かる。
+function interpretSolution(scramble, sol, eoMax = 5) {
+    const n = sol.length, X = xdInit(), HT = htrbInit();
+    const qt = sol.map(m => m[1]=="2" ? null : XD_FACE_AXIS[m[0]]);
+    const inv = reverse(sol);                    // inverse 側から見た手
+    // [lo, hi) の中で、ban の軸の四分の一回転を含まない区間(それ以上広げられないもの)
+    const runs = (lo, hi, ban) => {
+        const out = [];
+        let a = lo;
+        for (let k=lo; k<=hi; k++) if (k==hi || ban.includes(qt[k])) { out.push([a, k]); a = k+1; }
+        return out;
+    };
+    // 残り [a, b) だけで揃う盤面が、軸 d の HTR(half turn だけで揃う)か
+    const isHTR = (a, b, d) => {
+        let c = 0, e1 = 0, e2 = 0;
+        for (const m of reverse(sol.slice(a, b))) {
+            const k = FIN_MOVES.indexOf(fixAxisMove(d, m));
+            if (k<0) return false;
+            c = FIN_CT[k][c]; e1 = FIN_E1T[k][e1]; e2 = FIN_E2T[k][e2];
+        }
+        return HT.has(c, e1, e2);
+    };
+    const htrMemo = new Map();
+    // DR の区間 [a, b) の中で、いちばん早く HTR になる所(残りがいちばん長い区間)
+    const htrRun = (a, b, d) => {
+        const key = a+","+b+d;
+        if (htrMemo.has(key)) return htrMemo.get(key);
+        let best = [b, b];
+        for (let len=b-a; len>0; len--) {
+            let hit = null;
+            for (let i=a; i+len<=b; i++) if (isHTR(i, i+len, d)) { hit = [i, i+len]; if (i==a || i+len==b) break; }
+            if (hit) { best = hit; break; }
+        }
+        htrMemo.set(key, best);
+        return best;
+    };
+    const drInfo = (a, b, d) => {
+        const c = xdSideCube("normal", scramble, sol.slice(0, a), inv.slice(0, n-b));
+        const [hp, sub] = c.hyperParity(d);
+        return {axis: d, HTRm: `${c.htrBadEdge(d)}e${c.htrBadCorner(d)}c`, hyperParity: hp, htrSubset: sub};
+    };
+    const step = (kind, from, to, more = {}) => ({
+        kind, normal: sol.slice(from[0], to[0]), inverse: inv.slice(n-from[1], n-to[1]),
+        count: to[0]-from[0]+from[1]-to[1], total: to[0]+n-to[1], ...more,
+    });
+    const tail = (dr, d) => {        // DR より後の段
+        const h = htrRun(dr[0], dr[1], d);
+        const rest = sol.slice(h[0], h[1]);
+        const breaks = rest.some(m => m[1]!="2");
+        const steps = [];
+        if (h[1]>h[0]) steps.push(step("HTR", dr, h, {breaks}));
+        steps.push(step("finish", h[1]>h[0] ? h : dr, [h[0], h[0]]));
+        return {htr: h[0]+n-h[1], steps};
+    };
+
+    // ---- EDH: EO → RZP → DR → HTR → finish
+    const edh = [];
+    for (const a of XD_AXES) for (const [i1, j1] of runs(0, n, [a])) {
+        const eoN = i1+n-j1;
+        for (const d of XD_AXES) {
+            if (d==a) continue;
+            const b = XD_AXES.find(x => x!=a && x!=d);
+            for (const dr of runs(i1, j1, [b])) {
+                const t = tail(dr, d), drN = dr[0]+n-dr[1];
+                edh.push({a, d, b, eo: [i1, j1], dr, t, eoN, drN, score: eoN+drN+t.htr});
+            }
+        }
+    }
+    edh.sort((x, y) => x.score-y.score || x.drN-y.drN);
+    const outE = [];
+    const seenE = new Set();
+    for (const x of edh) {
+        const key = [x.eo, x.dr].join("|");
+        if (seenE.has(key)) continue;
+        seenE.add(key);
+        if (outE.length>=3) break;
+        const all0 = [0, n], cube = xdSideCube("normal", scramble, sol.slice(0, x.eo[0]), inv.slice(0, n-x.eo[1]));
+        const steps = [step("EO", all0, x.eo, {axis: x.a, drm: `${cube.drBadEdge(x.d)}e${cube.drBadCorner(x.d)}c`, drAxis: x.d})];
+        // RZP: 最後の軸の四分の一回転(DR trigger)が始まる前まで
+        let u = x.eo[0], v = x.eo[1];
+        while (u<x.dr[0] && qt[u]!=x.b) u++;
+        while (v>x.dr[1] && qt[v-1]!=x.b) v--;
+        const hasTrig = u<x.dr[0] || v>x.dr[1];
+        if (hasTrig) {
+            const rc = xdSideCube("normal", scramble, sol.slice(0, u), inv.slice(0, n-v));
+            const drm = `${rc.drBadEdge(x.d)}e${rc.drBadCorner(x.d)}c`;
+            steps.push(step("RZP", x.eo, [u, v], {drm, drAxis: x.d}));
+            // 知られている DR trigger の形か
+            let trigger = null;
+            if (u==x.dr[0] || v==x.dr[1]) {
+                const win = u==x.dr[0] ? inv.slice(n-v, n-x.dr[1]) : sol.slice(u, x.dr[0]);
+                const spec = getTriggerSpec(drm);
+                const isB = m => XD_FACE_AXIS[m[0]]==x.b && m[1]!="2";
+                const cls = m => { const h = m[1]=="2" ? "ht" : "qt", ax = XD_FACE_AXIS[m[0]]; return ax==x.d ? "dr-"+h : ax==x.a ? "eo-"+h : null; };
+                if (spec && spec.n>0 && checkTriggerWindow(win, spec, isB, isB, cls)) trigger = win.join(" ");
+            }
+            steps.push(step("DR", [u, v], x.dr, {info: drInfo(x.dr[0], x.dr[1], x.d), trigger}));
+        } else {
+            steps.push(step("DR", x.eo, x.dr, {info: drInfo(x.dr[0], x.dr[1], x.d)}));
+        }
+        outE.push({eo: x.eoN, dr: x.drN, htr: x.t.htr, score: x.score, steps: [...steps, ...x.t.steps]});
+    }
+
+    // ---- non-EDH: Slice EO → RZP-Xs → DR-Xs → DR(スライス修正) → HTR → finish
+    const xdr = [];
+    const memo = new Map();
+    // side の手を k 手、反対側の手を q 手決めた盤面と、sEO が成り立つか
+    const stateOf = (side, k, q) => {
+        const key = side[0]+k+","+q;
+        let x = memo.get(key);
+        if (!x) {
+            const S = side=="normal" ? sol : inv, O = side=="normal" ? inv : sol;
+            const cube = xdSideCube(side, scramble, S.slice(0, k), O.slice(0, q));
+            x = {cube, mask: {}, good: {}};
+            for (const a of XD_AXES) { x.mask[a] = X.cbMask[X.readCb(cube.C, a)]; x.good[a] = X.eoGood[a][X.readW(cube.C, a)]; }
+            memo.set(key, x);
+        }
+        return x;
+    };
+    const sOK = (side, k, q, c, e, mis) => {
+        const x = stateOf(side, k, q), g = x.good[e] & x.mask[c];
+        return mis ? g==0 : g==x.mask[c];
+    };
+    for (const side of ["normal", "inverse"]) {
+        const S = side=="normal" ? sol : inv, O = side=="normal" ? inv : sol;
+        const other = side=="normal" ? "inverse" : "normal";
+        for (let p=0; p<n; p++) {
+            const T = S.slice(0, n-p), pre = O.slice(0, p);
+            const cubes = [], cb = {}, tw = {};
+            for (const c of XD_AXES) { cb[c] = []; tw[c] = []; }
+            const good = {};
+            for (const e of XD_AXES) good[e] = [];
+            for (let k=0; k<=T.length; k++) {
+                const cube = stateOf(side, k, p).cube;
+                cubes.push(cube);
+                for (const c of XD_AXES) { cb[c].push(X.readCb(cube.C, c)); tw[c].push(X.readTw(cube.C, c)); }
+                for (const e of XD_AXES) good[e].push(X.eoGood[e][X.readW(cube.C, e)]);
+            }
+            // side の手 T[0..k)、反対側の手 q 手まで進んだ所の、残りの区間
+            const mid = (k, q) => side=="normal" ? [k, n-p-q] : [p+q, n-k];
+            for (const c of XD_AXES) for (const P of XD_AXES) for (let k2=0; k2<=T.length; k2++) {
+                const at = k => tw[c][k]==X.twT[P] && cb[c][k]==X.cbT[P];
+                if (!at(k2) || k2>0 && at(k2-1)) continue;
+                const C2 = cubes[k2];
+                const fe = X.countFE(C2.C, c, P);
+                const isDR = C2.drBadCorner(c)==0 && C2.drBadEdge(c)==0 && good[X.drEOAxis[c]][k2]==4095;
+                // スライス修正: 残りが DR の手だけになる所まで
+                const ends = [];
+                const isD = (m, d) => m[1]=="2" || XD_FACE_AXIS[m[0]]==d;
+                let k3 = T.length;
+                while (k3>k2 && isD(T[k3-1], c)) k3--;
+                ends.push({fixSide: side, d: c, fix: T.slice(k2, k3), end: mid(k3, 0)});
+                if (!isDR) {
+                    const rest = O.slice(p, n-k2);
+                    let q = rest.length;
+                    while (q>0 && isD(rest[q-1], P)) q--;
+                    if (q>0) ends.push({fixSide: other, d: P, fix: rest.slice(0, q), end: mid(k2, q)});
+                }
+                // sEO: DR-Xs と同じ側で、崩さずに DR-Xs まで来ている所
+                const heads = [];
+                for (const e of XD_AXES) for (const mis of [false, true]) {
+                    if (sOK(side, k2, p, c, e, mis)) {
+                        let k1 = k2;
+                        while (k1>0 && sOK(side, k1-1, p, c, e, mis)) k1--;
+                        heads.push({e, mis, side, eoN: p+k1, seo: T.slice(0, k1), pre, mid: T.slice(k1, k2), xsPart: null, C1: cubes[k1]});
+                    }
+                    // RZP-Xs のあとに NISS: 反対側で sEO と RZP-Xs を済ませ、こちら側で DR-Xs(P が c 軸のとき)
+                    if (P==c && p>0) for (let kx=0; kx<k2; kx++) {
+                        if (!sOK(other, p, kx, c, e, mis)) continue;
+                        let k1 = p;
+                        while (k1>0 && sOK(other, k1-1, kx, c, e, mis)) k1--;
+                        heads.push({e, mis, side: other, eoN: kx+k1, seo: pre.slice(0, k1), pre: T.slice(0, kx), mid: pre.slice(k1), xsPart: T.slice(kx, k2), C1: stateOf(other, k1, kx).cube});
+                    }
+                }
+                for (const h of heads) for (const x of ends) {
+                    const {fix, d} = x;
+                    if (fix.length>8) continue;
+                    // EO が設定の最大手数までに揃っている形は EDH(探索と同じ決め方)
+                    if (xdEDHFindable(X, cubes[0].C, [...T.slice(0, k2), ...(x.fixSide==side ? fix : [])], c, Math.min(k2, eoMax-p))) continue;
+                    const xs = xdPairCount(fix);
+                    const kind = fe==8 && xs==2 ? "pseudo" : (h.e==d ? "wrong" : (xs==0 ? "eofree" : "fe"));
+                    // スライスを使わずに DR へ直す形は、短いものだけ EO-free と見る
+                    if (xs==0 && fix.length>0 && (kind!="eofree" || fix.length>5)) continue;
+                    const t = tail(x.end, d), drN = x.end[0]+n-x.end[1];
+                    xdr.push({score: h.eoN+drN+t.htr+(kind=="wrong" ? 1 : kind=="eofree" ? 2 : 0)+(h.xsPart ? 1 : 0)+Math.max(0, fix.length-2*xs)*.5, h, xsSide: side, k: k2+p, c, P, fe, xs, kind, fix, x, t, drN, d, cube2: C2});
+                }
+            }
+        }
+    }
+    xdr.sort((x, y) => x.score-y.score || x.k-y.k);
+    const outX = [], kinds = new Set();
+    for (const x of xdr) {
+        if (outX.length>=3) break;
+        if (kinds.has(x.kind)) continue;             // 種類ごとに1つ
+        kinds.add(x.kind);
+        const h = x.h, path = h.xsPart ? [...h.mid, ...h.xsPart] : h.mid;
+        const base = {rzpMaxDepth: 99, rzpDRMs: null};
+        const split = (cb1, ph, trig, known) => xdChooseRZPSplit(cb1, ph, x.c, h.e, x.P, 0,
+            {...base, restrictTrigger: trig, ...(known ? {rzpDRMs: Object.keys(XDR_TRIGGERS).filter(k => k!="other")} : {})});
+        let sp;
+        if (h.xsPart) {
+            // RZP-Xs は NISS の所まで
+            const end = xdSideCube(h.side, scramble, [...h.seo, ...h.mid], h.pre), drm = xdDRM(end.C, x.c, x.P);
+            const keys = Object.keys(XDR_TRIGGERS).filter(k => k.split("_")[0]==drm);
+            sp = {r: h.mid.length, drm, trigger: keys.length>0 && drm!="0e0c" ? xdTriggerOK(h.xsPart, drm, keys, x.P, h.e) : null};
+        } else {
+            sp = split(h.C1.C, path, true, false) || split(h.C1.C, path, false, true) || {r: 0, drm: xdDRM(h.C1.C, x.c, x.P), trigger: null};
+        }
+        const r = {
+            side: h.side, xsSide: x.xsSide, seoId: "opt", c: x.c, e: h.e, mis: h.mis, kind: x.kind, P: x.P, fe: x.fe, xs: x.xs,
+            seo: h.seo, pre: h.pre, rzpMoves: path.slice(0, sp.r), rzpDRM: sp.drm, trigger: sp.trigger || null,
+            xsMoves: path.slice(sp.r), fix: x.fix, fixSide: x.x.fixSide, total: x.drN,
+        };
+        r.rzpReal = xdRealDRM(scramble, r);
+        r.xsCase = xdCornerCase(x.cube2.C, x.c, x.P);
+        outX.push({kind: x.kind, eo: h.eoN, dr: x.drN, htr: x.t.htr, score: x.score, route: r, info: drInfo(x.x.end[0], x.x.end[1], x.d), steps: x.t.steps});
+    }
+    return {edh: outE, xdr: outX};
+}
+
 onmessage = e => {
     const data = e.data;
     if (data.tool) {
@@ -6341,6 +6563,7 @@ onmessage = e => {
         try {
             if (data.tool=="variants") result = seqVariants(data.moves, data.axis, data.ignoreE, data.pre, data.post);
             if (data.tool=="insert") result = insertFinder(data.scramble, data.normal, data.inverse);
+            if (data.tool=="interpret") result = data.list.map(x => interpretSolution(data.scramble, x, data.eoMax));
             if (data.tool=="eo") {
                 result = eoCheckList(data.scramble, data.maxDepth);
                 result.checked = data.list.map(x => eoAxesOf(data.scramble, x.normal, x.inverse));

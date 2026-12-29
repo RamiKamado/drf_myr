@@ -6,6 +6,7 @@
     <meta property="og:title" content="FMC DR Finder">
     <meta property="og:description" content="FMC のスクランブルから DR(Domino Reduction)のルートと解を探すツール">
     <title>FMC DR Finder</title>
+    <meta name="claude:search" content="ルービックキューブの FMC(最少手数競技)用のルート探索ツール。スクランブルを入力すると、EO → RZP → DR → HTR → finish の EDH ルート、DR-fe や wrong-axis などの non-EDH ルート、最短手数(optimal)の解を一覧で表示する。手数や条件の設定、3D の再生、スライスインサートの道具がある。Rubik's cube fewest moves solver, domino reduction finder.">
     <link rel="stylesheet" href="bulma.min.css">
     <style>
       /*
@@ -456,7 +457,7 @@
                   <option value="10000">標準(最大10秒)</option>
                   <option value="30000">しっかり(最大30秒)</option>
                 </select></div>
-                <p class="sub" style="margin-top: 6px">HTR を作ったあと、half turn でスライスを1つ(LS)か2つ(Double Slice)だけ残したスケルトンに、EO〜DR の手の途中も含めてスライスを最大4つ入れます。もう揃っている手順にも、打ち消しで短くなるスライスがないか調べます。DR からの最短解より短くなることがあります。普通の結果を出したあとに続けて探します。</p>
+                <p class="sub" style="margin-top: 6px">HTR を作ったあと、half turn でスライスのエッジを1つ(LS)か2つぶんだけ残したスケルトンに、EO〜DR の手の途中も含めてスライスを最大4つ入れます。使うのは2軸までで、2軸を使うものが Double Slice です。もう揃っている手順にも、打ち消しで短くなるスライスがないか調べます。DR からの最短解より短くなることがあります。普通の結果を出したあとに続けて探します。</p>
               </div>
               <label class="check">
                 <input type="checkbox" id="htr_breaking">
@@ -1124,7 +1125,7 @@
           /* EDH / non-EDH の切り替えタブ(上部に固定) */
           .result-tabs {
             position: sticky; top: 0; z-index: 20;
-            display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+            display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px;
             padding: 6px; margin: -6px -6px 0;
             background: var(--bg);
           }
@@ -1138,6 +1139,31 @@
           }
           .rtab-xdr { --t: #6b3fb8; --tbg: #f1ecfb; }
           .rtab-htr { --t: #b45309; --tbg: #fdeedd; }
+          .rtab-opt { --t: #0b6c62; --tbg: #dff3ef; }
+          @media (max-width: 520px) {
+            .rtab { flex-direction: column; gap: 3px; padding: 6px 4px; font-size: 13.5px; }
+            .rtab-best { font-size: 15px; padding: 1px 9px; }
+          }
+
+          /* 最短手数(optimal) */
+          .opt-top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+          .opt-num { font-size: 30px; font-weight: 800; line-height: 1.1; color: #0b6c62; font-variant-numeric: tabular-nums; }
+          .opt-num small { font-size: 14px; font-weight: 700; margin-left: 2px; }
+          .opt-diff { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13.5px; color: var(--muted); }
+          .opt-diff b { color: var(--ink); font-variant-numeric: tabular-nums; }
+          .opt-bar { height: 8px; border-radius: 99px; background: var(--soft); overflow: hidden; margin: 10px 0 6px; border: 1px solid var(--line); }
+          .opt-bar i { display: block; height: 100%; width: 0; background: #0b6c62; }
+          .opt-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-top: 10px; }
+          .opt-acts label { font-size: 13.5px; display: inline-flex; align-items: center; gap: 6px; }
+          .opt-sol { border: 1px solid var(--line); border-radius: 10px; background: var(--card); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+          .opt-sol-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; }
+          .opt-sol-mv { font-weight: 700; font-size: 15.5px; line-height: 1.45; word-spacing: .08em; flex: 1 1 100%; overflow-wrap: anywhere; }
+          .opt-sol details > summary { cursor: pointer; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; color: var(--muted); padding: 6px 0; min-height: 32px; }
+          .opt-sol details > summary::before { content: "▸"; color: var(--muted); }
+          .opt-sol details[open] > summary::before { content: "▾"; }
+          .opt-sol details > summary b { color: var(--ink); font-variant-numeric: tabular-nums; }
+          .opt-sol details .steps { margin-top: 4px; }
+          .opt-copy-row { display: flex; justify-content: flex-end; margin-top: 6px; }
 
           .rtab:hover { border-color: var(--t); }
           .rtab.is-active { background: var(--t); border-color: var(--t); color: #fff; box-shadow: 0 2px 8px rgba(20, 33, 49, .12); }
@@ -1161,6 +1187,10 @@
           <button type="button" role="tab" id="tabbtn_xdr" class="rtab rtab-xdr" aria-selected="false" aria-controls="tab_xdr">
             <span class="rtab-name">non-EDH</span>
             <span class="rtab-best" id="tab_xdr_best">off</span>
+          </button>
+          <button type="button" role="tab" id="tabbtn_opt" class="rtab rtab-opt" aria-selected="false" aria-controls="tab_opt">
+            <span class="rtab-name">Optimal</span>
+            <span class="rtab-best" id="tab_opt_best">—</span>
           </button>
         </div>
 
@@ -1260,6 +1290,27 @@
         </div>
         </div>
 
+        <div id="tab_opt" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_opt" hidden>
+        <section class="card">
+          <div class="opt-top">
+            <span class="opt-num" id="opt_num">—</span>
+            <span class="opt-diff" id="opt_diff"></span>
+          </div>
+          <div class="opt-bar" id="opt_bar" style="display: none"><i></i></div>
+          <p class="sub" id="opt_status" aria-live="polite">スクランブルの最短手数(HTM)を、それより短い解がないことまで調べて求めます。</p>
+          <div class="opt-acts">
+            <button type="button" id="opt_run" class="button is-small">最短手数を調べる</button>
+            <button type="button" id="opt_all" class="button is-small is-light" style="display: none">同じ手数の解をすべて探す</button>
+            <button type="button" id="opt_copy" class="button is-small is-light" style="display: none">解をまとめてコピー</button>
+            <label><input type="checkbox" id="opt_auto"> 探索のあと自動で調べる</label>
+            <label>使うコア数 <select id="opt_cores" class="xselect"><option value="0">自動</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="8">8</option></select></label>
+          </div>
+        </section>
+        <div id="opt_list" class="tab-inner"></div>
+        <button type="button" id="opt_more" class="button is-small is-light" style="display: none">もっと見る</button>
+        <p class="sub" id="opt_note" style="display: none">最短の解を前と後ろ(NISS)から読み、EO・DR・HTR がどこで揃うかを当てはめたものです。機械が見つけた解なので、EO や DR が人の探す手数より長いことがよくあります。</p>
+        </div>
+
         <div id="tab_xdr" class="tab-panel" role="tabpanel" aria-labelledby="tabbtn_xdr" hidden>
         <section id="xdr_off" class="card">
           <p class="sub" style="font-size: 14px">non-EDH(DR-fe / wrong-axis / pseudo DR)の探索はオフです。設定の「non-EDH」で「non-EDH のルートも探す」をオンにしてください。</p>
@@ -1320,7 +1371,8 @@
             <dt>DR-fe-○c○e(RZP-Xs の行)</dt><dd>DR-fe(反転エッジを許す DR)までに直す bad の数。「R/L colors on F/B」なら、R/L の色を F/B 面で見て数えます。fe(位置は合っていて反転しているエッジ)は数に入れず、本数を横に出します。</dd>
             <dt>良 subset / 重い subset</dt><dd>良は、12手以下の DR のうち 0c0、4a1 4e、4a2 4e、4b2 2e、2c3 2e、2c3 4e。重いは 0c3、0c4、4a4、4b4、4b5、2c5。<a href="https://blog.uesyuu.com/post/2025-12-03-dr-tips/">基準</a>・<a href="https://blog.uesyuu.com/post/2023-11-23-htr-subsets/">subset の解説</a></dd>
             <dt>等価EO</dt><dd>HTR 的に等価な EO どうしは、反対側に移ったあとの配置も、同じ手で作った DR の subset も同じです。片方を調べれば済みます。<a href="https://note.com/squid_sushi/n/na66314f22980">いかのおすしさんの記事</a></dd>
-            <dt>Double Slice</dt><dd>HTR を作ったあと、2つのスライスのエッジだけが残った状態。2つの軸それぞれにスライスを入れて解きます。もう揃っている手順でも、2軸のスライスを入れると打ち消しで短くなることがあります。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
+            <dt>Optimal</dt><dd>スクランブルを揃える最短の手数(HTM)。面を1回まわすと、90度でも180度でも1手です。どのスクランブルも20手以内で、多くは18手か17手です。</dd>
+            <dt>Double Slice</dt><dd>2つの軸のスライス(E と M など)を入れるスライスインサート。E・E'・E2 はどれも E の1軸なので、それだけを入れるものは Double Slice ではありません。HTR を作ったあとのスケルトンに使います。もう揃っている手順でも、打ち消しで短くなることがあります。<a href="https://note.com/squid_sushi/n/n909034a7ffbb">いかのおすしさんの記事</a></dd>
             <dt>VR(Vierergruppe Reduction)</dt><dd>quarter turn のスライス(E, E')を先に入れて half turn のスライス(E2)だけでそろう形にし、そのあと E2 を入れる見方。残りの形は t(そろい)・g(対角交換)・r(R面とL面の中で交換)・f(F面とB面の中で交換)。<a href="https://note.com/ironcuber333/n/n2fb77028afc3">ironcuber333さんの記事</a></dd>
             <dt>同値変形(HSI / BF / QSI / TSI)</dt><dd>スライスをはさんで面の名前を付け替え、同じ働きの短い手順にすること。HSI は完全に同じ手順、BF は中層だけが変わる手順になります。BF は残り1スライスのインサートより前で使います。<a href="https://shota-cube.hatenablog.com/entry/2025/06/27/230056">HSI/BF</a>・<a href="https://shota-cube.hatenablog.com/entry/2025/12/04/000000">QSI/TSI</a>(shotaさんの記事)</dd>
             <dt>fake AR</dt><dd>AR-0c0e でも、DRM の bad corner が奇数(DR-3c2e など)のもの。本当の AR ではありません。<a href="https://shota-cube.hatenablog.com/entry/2024/06/18/170250">shotaさんの記事</a></dd>
@@ -1538,6 +1590,6 @@
     </div>
   </div>
 </div>
-<script src="script.js?v=20261227b"></script>
+<script src="script.js?v=20261229a"></script>
   </body>
 </html>
