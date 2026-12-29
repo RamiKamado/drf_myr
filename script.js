@@ -589,8 +589,8 @@ function startWorker() {
     if (workerX) {
         workerX.terminate();
     }
-    worker = new Worker("worker.js?v=20261229a");
-    workerX = new Worker("worker.js?v=20261229a");
+    worker = new Worker("worker.js?v=20261229b");
+    workerX = new Worker("worker.js?v=20261229b");
     workerBusy = false;
 }
 
@@ -4218,7 +4218,7 @@ const Tools = (() => {
     const waiting = new Map();
     const ask = data => new Promise(resolve => {
         if (!helper) {
-            helper = new Worker("worker.js?v=20261229a");
+            helper = new Worker("worker.js?v=20261229b");
             helper.onmessage = e => {
                 const d = e.data;
                 if (d.type!="tool") return;
@@ -4493,15 +4493,17 @@ const Opt = (() => {
         const touch = window.matchMedia && matchMedia("(pointer: coarse)").matches;
         return Math.max(1, Math.min(hc>2 ? hc-1 : hc, touch ? 3 : 6));
     };
+    // EDH / non-EDH の探索中は、空いているコアだけを使う
+    const active = () => hold ? Math.max(0, (navigator.hardwareConcurrency || 2)-3) : 99;
 
     // ---- ワーカー(距離表は1つ目が作り、ほかへ配る)
     let pool = [], poolN = 0, prep = 0, failed = null;
     const kill = () => { for (const w of pool) w.w.terminate(); pool = []; poolN = 0; prep = 0; };
-    const make = table => {
-        const x = {w: new Worker("optimal.js?v=20261229a"), ready: false, busy: false};
+    const make = (table, half) => {
+        const x = {w: new Worker("optimal.js?v=20261229b"), ready: false, busy: false};
         x.w.onmessage = e => onMsg(x, e.data);
         x.w.onerror = () => fail("この端末では最短手数の探索を動かせませんでした。");
-        x.w.postMessage({cmd: "boot", table}, table ? [table] : []);
+        x.w.postMessage({cmd: "boot", table, half}, table ? [table] : []);
         pool.push(x);
         return x;
     };
@@ -4517,15 +4519,29 @@ const Opt = (() => {
         if (!pool.includes(x)) return;
         if (d.type=="prep") { if (x==pool[0]) { prep = d.p; render(); } return; }
         if (d.type=="error") { fail(/simd|CompileError|WebAssembly/i.test(d.error) ? "このブラウザは最短手数の探索(WebAssembly SIMD)に対応していません。" : "最短手数の探索でエラーが起きました。"); return; }
+        // 表の前半ができた: ほかのワーカーに配り、後半を分担する
+        if (d.type=="half") {
+            x.half = true;
+            if (pool.length<poolN) { pool[0].w.postMessage({cmd: "export"}); return; }
+            if (pool.every(y => y.half)) pool.forEach((y, i) => y.w.postMessage({cmd: "gen2", i, of: pool.length}));
+            return;
+        }
+        if (d.type=="part") {
+            x.part = {at: d.at, buf: d.buf};
+            if (pool.some(y => !y.part)) return;
+            pool.forEach((y, i) => y.w.postMessage({cmd: "merge", parts: pool.filter(z => z!=y).map(z => z.part), save: i==0}));
+            for (const y of pool) y.part = null;
+            return;
+        }
         if (d.type=="ready") {
             x.ready = true;
             if (x==pool[0]) prep = 1;
-            if (pool.length<poolN) x.w.postMessage({cmd: "export"});
+            if (pool.length<poolN) pool[0].w.postMessage({cmd: "export"});
             pump();
             render();
             return;
         }
-        if (d.type=="table") { if (pool.length<poolN) make(d.table); return; }
+        if (d.type=="table") { if (pool.length<poolN) make(d.table, !pool[0].ready); return; }
         if (d.type=="done") {
             x.busy = false;
             onDone(d);
@@ -4536,18 +4552,20 @@ const Opt = (() => {
 
     // ---- 1つのスクランブルの状態。同じスクランブルに戻ったら続きから
     const cache = new Map();
-    let st = null, job = 0, wantAll = false, hold = false;
+    let st = null, job = 0, hold = false, soon = 0;
     const fresh = key => ({key, moves: key.split(" ").filter(x => x).map(toIdx), depth: 0, lb: null, tasks: null, next: 0, done: 0, back: [], out: 0,
         ms: 0, nodes: 0, prevNodes: 0, rate: 0, best: null, sols: new Set(), all: false, running: false, wantAll: false, views: new Map(), shown: 5});
     const splitOf = d => d<=13 ? 0 : d<=16 ? 2 : 3;
-    // 残りの時間(秒)。1手深くなると調べる量は約13.7倍
-    const speed = () => Math.max(1, st.rate)*Math.max(1, pool.filter(x => x.ready).length);
-    const leftSec = () => !st.rate ? 0 : st.tasks && st.done>0 ? st.nodes/st.done*(st.tasks-st.done)/speed() : st.prevNodes ? st.prevNodes*13.7/speed() : 0;
+    // 残りの時間(秒)。1手深くなると調べる量は約13.9倍
+    const speed = () => Math.max(1, st.rate)*Math.max(1, Math.min(active(), pool.filter(x => x.ready).length));
+    const leftSec = () => !st.rate ? 0 : st.tasks && st.done>0 ? st.nodes/st.done*(st.tasks-st.done)/speed() : st.prevNodes ? st.prevNodes*13.9/speed() : 0;
     const finishedLen = () => st.tasks!==null && st.done>=st.tasks;
     const pump = () => {
-        if (!st || !st.running || hold) return;
+        if (!st || !st.running) return;
+        let room = active()-pool.filter(x => x.busy).length;
         for (const x of pool) {
             if (!x.ready || x.busy) continue;
+            if (room--<=0) return;
             const s = splitOf(st.depth);
             let lo, hi;
             if (st.tasks===null) {
@@ -4558,7 +4576,7 @@ const Opt = (() => {
             } else {
                 if (st.next>=st.tasks) return;
                 // 1回が 0.3〜0.5 秒くらいになる量ずつ渡す(すぐ止められるように)
-                const per = st.done>0 ? st.nodes/st.done : (st.prevNodes*13.7 || 1)/st.tasks;
+                const per = st.done>0 ? st.nodes/st.done : (st.prevNodes*13.9 || 1)/st.tasks;
                 const k = Math.max(1, Math.min(200, Math.round(.4*Math.max(5e6, st.rate)/Math.max(1, per))));
                 lo = st.next; hi = Math.min(st.tasks, lo+k);
                 st.next = hi;
@@ -4706,7 +4724,7 @@ const Opt = (() => {
             text = s.best==0 ? "はじめから揃っています。" : `${s.best-1}手以下の解はありません。`+(s.all ? `${s.best}手の解は全部で ${n}個です。` : `${s.best}手の解を ${n}個見つけました(${pct}% 調査済み)。`);
             if (s.running) { bar = pct; text += ` 残り${secText(leftSec())}。`; }
         } else if (s.running || s.depth>0) {
-            if (s.lb===null && prep<1) { text = `準備中です(初回だけ、20〜40秒ほどかかることがあります)。${Math.round(prep*100)}%`; bar = prep*100; }
+            if (s.lb===null && prep<1) { text = `準備中です(表を作るのは初回だけです)。${Math.round(prep*100)}%`; bar = prep*100; }
             else {
                 num = `${s.depth}<small>手以上</small>`;
                 text = `${s.depth-1}手以下の解はありません。`+(s.tasks ? `${s.depth}手を調査中 ${pct}%` : `${s.depth}手を調査中`);
@@ -4717,7 +4735,7 @@ const Opt = (() => {
             }
             if (!s.running) run = "続きから調べる";
         }
-        if (s && s.running) run = hold ? "ほかの探索が終わるのを待っています" : "停止";
+        if (s && s.running) run = hold && active()==0 ? "ほかの探索が終わるのを待っています" : "停止";
         elNum.innerHTML = num;
         elStatus.textContent = text;
         elBar.style.display = bar===null ? "none" : "";
@@ -4743,6 +4761,7 @@ const Opt = (() => {
         if (!st || st.all) return;
         failed = null;
         st.running = true;
+        st.paused = false;
         if (all) st.wantAll = true;
         ensure();
         pump();
@@ -4750,7 +4769,7 @@ const Opt = (() => {
     };
     // 止める: 計算中の分は捨てずに待つ
     const pause = () => { if (st) st.running = false; render(); };
-    elRun.addEventListener("click", () => { if (st && st.running) pause(); else go(false); });
+    elRun.addEventListener("click", () => { if (st && st.running) { st.paused = true; pause(); } else go(false); });
     elAll.addEventListener("click", () => go(true));
     elAuto.addEventListener("change", () => store("dr_finder_opt_auto", elAuto.checked ? "1" : "0"));
     elCores.addEventListener("change", () => {
@@ -4765,6 +4784,8 @@ const Opt = (() => {
         job++;
         if (st.out>0) { st.out = 0; st.tasks = null; st.next = 0; st.done = 0; st.nodes = 0; }
     };
+    // 自動で調べる設定なら、表の用意だけ先に始めておく
+    if (elAuto.checked) setTimeout(() => { if (!pool.length && !failed) ensure(); }, 1500);
     return {
         // EDH / non-EDH の探索の始まり: スクランブルが変わったら入れ替え、同じなら続きを残す
         scramble(moves) {
@@ -4777,14 +4798,19 @@ const Opt = (() => {
                 cache.set(key, st);
                 if (cache.size>20) cache.delete(cache.keys().next().value);
             }
+            clearTimeout(soon);
+            const s = st;
+            soon = setTimeout(() => { if (s==st && hold && (st.running || elAuto.checked && st.best===null && !st.paused)) go(st.wantAll); }, 300);
             render();
         },
         // 探索が終わった(finished)か、止められた
         idle(finished) {
             hold = false;
+            clearTimeout(soon);
             if (!st) return;
+            if (!finished) { pause(); return; }          // 「停止」を押したときは、こちらも止める
             if (st.running) go(st.wantAll);
-            else if (finished && elAuto.checked && st.best===null) go(false);
+            else if (elAuto.checked && st.best===null && !st.paused) go(false);
             else render();
         },
         _state: () => st, _pool: () => pool,
